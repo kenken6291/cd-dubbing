@@ -1,0 +1,1398 @@
+/* ============================================================
+ *  CDダビング工房 — app.js (v1.0.0)
+ *  ・GAS URL未設定時はブラウザ内「モック動作モード」で全機能を試せます
+ *  ・GAS URL設定時はそのまま本番稼働（Code.gsと同じAPI仕様）
+ * ============================================================ */
+(() => {
+  'use strict';
+
+  const CFG = window.APP_CONFIG || {};
+  const LS = { settings: 'cdd_settings', token: 'cdd_token', mock: 'cdd_mock_db' };
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const isMock = () => !CFG.GAS_WEB_APP_URL;
+
+  const state = {
+    token: localStorage.getItem(LS.token) || '',
+    user: null,
+    projects: { mine: [], shared: [] },
+    current: null,       // 編集中プロジェクト
+    pendingOpenId: new URLSearchParams(location.search).get('p'),
+    chat: []
+  };
+
+  /* ============================================================
+   *  設定（ローカルストレージ）
+   * ============================================================ */
+  function loadSettings() {
+    try { return JSON.parse(localStorage.getItem(LS.settings) || '{}'); } catch { return {}; }
+  }
+  function saveSettings(patch) {
+    const s = Object.assign(loadSettings(), patch);
+    localStorage.setItem(LS.settings, JSON.stringify(s));
+    return s;
+  }
+  const settings = () => loadSettings();
+
+  /* ============================================================
+   *  UIヘルパー
+   * ============================================================ */
+  let toastTimer;
+  function toast(msg, isErr = false) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.classList.toggle('err', isErr);
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), isErr ? 5000 : 2800);
+  }
+  function loading(on, text = '処理中…') {
+    $('#loading').hidden = !on;
+    $('#loadingText').textContent = text;
+  }
+  function showView(id) {
+    ['authView', 'changePwView', 'mainView'].forEach(v => { $('#' + v).hidden = v !== id; });
+  }
+  function fmtDate(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    return isNaN(d) ? '' : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); toast('コピーしました'); }
+    catch {
+      const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); ta.remove(); toast('コピーしました');
+    }
+  }
+
+  /* ============================================================
+   *  バックエンド呼び出し（GAS / モック）
+   * ============================================================ */
+  async function api(action, payload = {}) {
+    const body = Object.assign({ action, token: state.token }, payload);
+    let res;
+    if (isMock()) {
+      res = await Mock.handle(body);
+    } else {
+      const r = await fetch(CFG.GAS_WEB_APP_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // CORSプリフライト回避
+        body: JSON.stringify(body),
+        redirect: 'follow'
+      });
+      if (!r.ok) throw new Error('通信エラー (' + r.status + ')');
+      res = await r.json();
+    }
+    if (!res.ok) {
+      const msg = res.error || 'エラーが発生しました';
+      if (msg.startsWith('AUTH:')) { forceLogout(msg.replace('AUTH: ', '')); }
+      if (msg.startsWith('MUST_CHANGE:')) { showView('changePwView'); }
+      throw new Error(msg.replace(/^(AUTH|MUST_CHANGE):\s*/, ''));
+    }
+    return res;
+  }
+
+  /* ============================================================
+   *  モックバックエンド（ブラウザ内DB）— Code.gs と同じ振る舞い
+   * ============================================================ */
+  const Mock = (() => {
+    const load = () => { try { return JSON.parse(localStorage.getItem(LS.mock)) || null; } catch { return null; } };
+    let db = load() || { users: [], sessions: [], projects: [], permissions: [] };
+    const save = () => {
+      try { localStorage.setItem(LS.mock, JSON.stringify(db)); }
+      catch { throw new Error('ブラウザの保存容量を超えました。大きなファイルはDriveリンク登録をご利用ください'); }
+    };
+    const now = () => new Date().toISOString();
+    const id = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    async function hash(pw, salt) {
+      const text = salt + ':' + pw;
+      if (window.crypto && crypto.subtle) {
+        const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+        return btoa(String.fromCharCode(...new Uint8Array(buf)));
+      }
+      let h = 0; for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0;
+      return 'x' + h;
+    }
+    const tempPw = () => {
+      const c = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+      let s = ''; for (let i = 0; i < 9; i++) s += c[Math.floor(Math.random() * c.length)];
+      return s + Math.floor(Math.random() * 10);
+    };
+    const mask = (e) => { const [a, b] = String(e).split('@'); return a.slice(0, 2) + '***@' + b; };
+    const pub = (u) => ({ id: u.id, name: u.name, email: u.email });
+    function auth(token, allowMust) {
+      const s = db.sessions.find(x => x.token === token);
+      if (!s) throw new Error('AUTH: ログインが必要です');
+      const u = db.users.find(x => x.id === s.userId);
+      if (!u) throw new Error('AUTH: 会員情報が見つかりません');
+      if (!allowMust && u.mustChange) throw new Error('MUST_CHANGE: 新しいパスワードの設定が必要です');
+      return u;
+    }
+    const canView = (p, uid) => p.ownerId === uid || (p.visibility === 'shared' && db.permissions.some(x => x.projectId === p.id && x.userId === uid));
+    const owned = (pid, uid) => {
+      const p = db.projects.find(x => x.id === pid);
+      if (!p) throw new Error('データが見つかりません');
+      if (p.ownerId !== uid) throw new Error('この操作は作成者のみ可能です');
+      return p;
+    };
+    const uname = (uid) => (db.users.find(u => u.id === uid) || {}).name || '(退会済み)';
+    const members = (pid) => db.permissions.filter(x => x.projectId === pid).map(x => {
+      const u = db.users.find(y => y.id === x.userId) || {};
+      return { userId: x.userId, name: u.name || '(退会済み)', emailMasked: u.email ? mask(u.email) : '', addedAt: x.addedAt };
+    });
+    const summary = (p) => ({
+      id: p.id, title: p.title, ownerId: p.ownerId, ownerName: uname(p.ownerId), visibility: p.visibility,
+      updatedAt: p.updatedAt, trackCount: (p.data.tracks || []).length, artist: p.data.artist || '', status: p.data.status || '',
+      memberCount: db.permissions.filter(x => x.projectId === p.id).length
+    });
+    const full = (p, uid) => ({
+      id: p.id, title: p.title, ownerId: p.ownerId, ownerName: uname(p.ownerId), isOwner: p.ownerId === uid,
+      visibility: p.visibility, createdAt: p.createdAt, updatedAt: p.updatedAt, data: JSON.parse(JSON.stringify(p.data))
+    });
+
+    const A = {
+      async ping() { return { message: 'pong (mock)' }; },
+      async register(r) {
+        const email = String(r.email || '').trim().toLowerCase(); const name = String(r.name || '').trim();
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('メールアドレスの形式が正しくありません');
+        if (!name) throw new Error('お名前を入力してください');
+        const a = r.agreed || {};
+        if (!(a.copyright && a.selfResponsibility && a.disclaimer && a.parties)) throw new Error('すべての注意事項に同意してください');
+        if (db.users.some(u => u.email === email)) throw new Error('このメールアドレスは既に登録されています');
+        const t = tempPw(); const salt = id('s');
+        db.users.push({ id: id('U'), email, name, salt, hash: await hash(t, salt), mustChange: true, createdAt: now(), failCount: 0 });
+        save();
+        return { tempPassword: t, mailed: false };
+      },
+      async login(r) {
+        const email = String(r.email || '').trim().toLowerCase();
+        const u = db.users.find(x => x.email === email);
+        if (!u) throw new Error('メールアドレスまたはパスワードが違います');
+        if (u.lockedUntil && new Date(u.lockedUntil) > new Date()) throw new Error('一時ロック中です。15分ほどお待ちください');
+        if (await hash(r.password || '', u.salt) !== u.hash) {
+          u.failCount = (u.failCount || 0) + 1;
+          if (u.failCount >= 5) u.lockedUntil = new Date(Date.now() + 15 * 60000).toISOString();
+          save();
+          throw new Error(`メールアドレスまたはパスワードが違います（残り${Math.max(0, 5 - u.failCount)}回）`);
+        }
+        u.failCount = 0; u.lockedUntil = ''; u.lastLogin = now();
+        const token = id('T') + id('T');
+        db.sessions.push({ token, userId: u.id, createdAt: now() });
+        save();
+        return { token, user: pub(u), mustChange: !!u.mustChange };
+      },
+      async logout(r) { db.sessions = db.sessions.filter(s => s.token !== r.token); save(); return {}; },
+      async me(r) { const u = auth(r.token, true); return { user: pub(u), mustChange: !!u.mustChange }; },
+      async changePassword(r) {
+        const u = auth(r.token, true); const np = String(r.newPassword || '');
+        if (np.length < 8 || !/[A-Za-z]/.test(np) || !/[0-9]/.test(np)) throw new Error('パスワードは英字と数字を含む8文字以上にしてください');
+        if (await hash(r.oldPassword || '', u.salt) !== u.hash) throw new Error('現在の（仮）パスワードが違います');
+        u.salt = id('s'); u.hash = await hash(np, u.salt); u.mustChange = false; save();
+        return { message: 'パスワードを変更しました' };
+      },
+      async resetPassword(r) {
+        const email = String(r.email || '').trim().toLowerCase();
+        const u = db.users.find(x => x.email === email);
+        const generic = { message: '登録情報が一致した場合、新しい仮パスワードを発行しました' };
+        if (!u || u.name.trim() !== String(r.name || '').trim()) return generic;
+        const t = tempPw(); u.salt = id('s'); u.hash = await hash(t, u.salt); u.mustChange = true; u.failCount = 0; u.lockedUntil = '';
+        save();
+        return Object.assign({ tempPassword: t, mailed: false }, generic);
+      },
+      async searchUsers(r) {
+        const me = auth(r.token); const q = String(r.q || '').trim().toLowerCase();
+        if (q.length < 2) return { users: [] };
+        return {
+          users: db.users.filter(u => u.id !== me.id && (u.id.toLowerCase() === q || u.email === q || u.name.toLowerCase().includes(q)))
+            .slice(0, 20).map(u => ({ id: u.id, name: u.name, emailMasked: mask(u.email) }))
+        };
+      },
+      async listProjects(r) {
+        const me = auth(r.token);
+        const sharedIds = db.permissions.filter(x => x.userId === me.id).map(x => x.projectId);
+        return {
+          mine: db.projects.filter(p => p.ownerId === me.id).map(summary),
+          shared: db.projects.filter(p => p.ownerId !== me.id && p.visibility === 'shared' && sharedIds.includes(p.id)).map(summary)
+        };
+      },
+      async getProject(r) {
+        const me = auth(r.token); const p = db.projects.find(x => x.id === r.id);
+        if (!p) throw new Error('データが見つかりません');
+        if (!canView(p, me.id)) throw new Error('このデータを閲覧する権限がありません（非公開または未許可）');
+        return { project: full(p, me.id) };
+      },
+      async saveProject(r) {
+        const me = auth(r.token); const input = r.project || {};
+        const data = input.data || {}; const title = String(input.title || '無題のCD').slice(0, 120);
+        if (input.id) {
+          const p = owned(input.id, me.id);
+          Object.assign(p, { title, data, updatedAt: now() }); save();
+          return { project: full(p, me.id) };
+        }
+        const p = { id: id('P'), ownerId: me.id, title, data, visibility: 'private', createdAt: now(), updatedAt: now() };
+        db.projects.push(p); save();
+        return { project: full(p, me.id) };
+      },
+      async deleteProject(r) {
+        const me = auth(r.token); owned(r.id, me.id);
+        db.projects = db.projects.filter(p => p.id !== r.id);
+        db.permissions = db.permissions.filter(p => p.projectId !== r.id); save();
+        return {};
+      },
+      async setVisibility(r) {
+        const me = auth(r.token); const p = owned(r.id, me.id);
+        p.visibility = r.visibility === 'shared' ? 'shared' : 'private'; p.updatedAt = now(); save();
+        return { visibility: p.visibility };
+      },
+      async listPermissions(r) {
+        const me = auth(r.token); const p = owned(r.projectId, me.id);
+        return { visibility: p.visibility, members: members(r.projectId) };
+      },
+      async addMember(r) {
+        const me = auth(r.token); owned(r.projectId, me.id);
+        if (!db.users.some(u => u.id === r.userId)) throw new Error('会員が見つかりません');
+        if (!db.permissions.some(x => x.projectId === r.projectId && x.userId === r.userId)) {
+          db.permissions.push({ projectId: r.projectId, userId: r.userId, addedAt: now() }); save();
+        }
+        return { members: members(r.projectId) };
+      },
+      async removeMember(r) {
+        const me = auth(r.token); owned(r.projectId, me.id);
+        db.permissions = db.permissions.filter(x => !(x.projectId === r.projectId && x.userId === r.userId)); save();
+        return { members: members(r.projectId) };
+      },
+      async uploadFile(r) {
+        const me = auth(r.token); owned(r.projectId, me.id);
+        const sizeMB = (r.base64.length * 0.75) / 1048576;
+        let url;
+        if (sizeMB <= 2) url = `data:${r.mimeType};base64,${r.base64}`;
+        else {
+          const bin = atob(r.base64); const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          url = URL.createObjectURL(new Blob([arr], { type: r.mimeType }));
+          toast('モックでは2MB超のファイルはこの画面を閉じるまでの一時保存です');
+        }
+        return { file: { fileId: id('F'), name: r.name, mimeType: r.mimeType, url, kind: r.kind, mock: true } };
+      },
+      async geminiStatus() { return { configuredKeys: [] }; },
+      async gemini() { throw new Error('モック動作中はGAS経由のAIは使えません（設定でAPIキーを入力してください）'); }
+    };
+
+    return {
+      async handle(body) {
+        db = load() || db;
+        try {
+          const fn = A[body.action];
+          if (!fn) throw new Error('不明な操作です: ' + body.action);
+          return Object.assign({ ok: true, version: 'mock' }, await fn(body));
+        } catch (e) { return { ok: false, error: e.message }; }
+      },
+      clear() { localStorage.removeItem(LS.mock); db = { users: [], sessions: [], projects: [], permissions: [] }; }
+    };
+  })();
+
+  /* ============================================================
+   *  Gemini（モデル選択・思考レベル・APIキー自動フォールバック）
+   * ============================================================ */
+  const SYSTEM_BASE =
+    'あなたは「CDダビング工房」のサポート係です。家族やシニアにもわかるよう、やさしく短めの日本語で答えます。' +
+    'CDのダビングは私的利用の範囲に限ること、著作権・原盤権を守ることを前提に助言し、違法コピー・販売・無断配布の手助けはしません。';
+
+  const MODE_PROMPTS = {
+    auto: '',
+    hydrogen: '日常のちょっとした相談として、要点を3〜5行で簡潔に答えてください。',
+    neon: '理由や比較を含めて丁寧に分析し、見出しと箇条書きで整理してください。',
+    carbon: '複雑な作業は手順に分解し、番号付きで具体的に示してください。必要ならJSONや表も使ってください。'
+  };
+
+  // task: 'chat'（日常） / 'analysis'（分析） / 'complex'（複雑作業）
+  function resolveModel(task = 'chat') {
+    const mode = $('#modelSelect').value || 'auto';
+    const M = CFG.MODELS || {};
+    if (mode === 'auto') {
+      const pick = task === 'analysis' ? 'neon' : task === 'complex' ? 'carbon' : 'hydrogen';
+      return { mode: pick, model: (M[pick] || M.auto).model, autoFrom: 'auto' };
+    }
+    return { mode, model: (M[mode] || M.auto).model };
+  }
+
+  function getLocalKeys() {
+    const s = settings();
+    return [s.key1 || CFG.GEMINI_API_KEY_1, s.key2 || CFG.GEMINI_API_KEY_2, s.key3 || CFG.GEMINI_API_KEY_3].map(k => (k || '').trim());
+  }
+
+  function getRoute() {
+    const r = settings().route || CFG.GEMINI_ROUTE || 'auto';
+    if (r === 'gas') return isMock() ? 'direct' : 'gas';
+    if (r === 'direct') return 'direct';
+    if (getLocalKeys().some(Boolean)) return 'direct';
+    return isMock() ? 'direct' : 'gas';
+  }
+
+  function setKeyStatus(text, cls = 'on') {
+    const el = $('#keyStatus');
+    el.textContent = text;
+    el.className = 'key-status ' + cls;
+  }
+
+  const RETRY_CODES = [401, 403, 429, 500, 502, 503, 504];
+
+  async function geminiDirect(model, body, fallbackModel) {
+    const keys = getLocalKeys();
+    if (!keys.some(Boolean)) throw new Error('APIキーが未設定です。⚙️設定から GEMINI_API_KEY を入力してください');
+    const models = [model]; if (fallbackModel && fallbackModel !== model) models.push(fallbackModel);
+    const tried = [];
+    for (const m of models) {
+      let b = body;
+      for (let i = 0; i < keys.length; i++) {
+        if (!keys[i]) continue;
+        setKeyStatus(`🔑 キー${i + 1}で接続中…`, 'warn');
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(keys[i])}`;
+        let r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+        if (r.status === 400 && b.generationConfig?.thinkingConfig) {
+          const t = await r.clone().text();
+          if (/thinking/i.test(t)) { // 思考設定非対応モデル → 外して再試行
+            b = JSON.parse(JSON.stringify(b)); delete b.generationConfig.thinkingConfig;
+            r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+          }
+        }
+        if (r.ok) return { data: await r.json(), keyIndex: i + 1, model: m, tried };
+        tried.push({ key: i + 1, model: m, code: r.status });
+        if (r.status === 404) break;
+        if (RETRY_CODES.includes(r.status)) continue;
+        const errText = await r.text();
+        throw new Error(`Gemini APIエラー(${r.status}): ${errText.slice(0, 200)}`);
+      }
+    }
+    throw new Error('すべてのAPIキー/モデルで失敗しました: ' + tried.map(t => `キー${t.key}/${t.model}:${t.code}`).join(', '));
+  }
+
+  async function geminiRaw(model, body, fallbackModel) {
+    const route = getRoute();
+    let res;
+    try {
+      res = route === 'gas'
+        ? await api('gemini', { model, body, fallbackModel })
+        : await geminiDirect(model, body, fallbackModel);
+    } catch (e) {
+      setKeyStatus('🔑 エラー', 'err');
+      throw e;
+    }
+    const fb = res.tried && res.tried.length ? '（切替済）' : '';
+    setKeyStatus(`🔑 キー${res.keyIndex}で稼働中${fb}・${route === 'gas' ? 'GAS経由' : '直接'}`, res.tried?.length ? 'warn' : 'on');
+    return res;
+  }
+
+  /** テキスト生成。history: [{role:'user'|'model', text}] */
+  async function askGemini({ prompt, system = '', task = 'chat', history = [], json = false }) {
+    const { mode, model } = resolveModel(task);
+    const level = $('#thinkingSelect').value || 'medium';
+    const contents = history.map(h => ({ role: h.role, parts: [{ text: h.text }] }));
+    contents.push({ role: 'user', parts: [{ text: prompt }] });
+    const body = {
+      systemInstruction: { parts: [{ text: [SYSTEM_BASE, MODE_PROMPTS[mode] || '', system].filter(Boolean).join('\n') }] },
+      contents,
+      generationConfig: {
+        temperature: mode === 'carbon' ? 0.4 : 0.8,
+        thinkingConfig: { thinkingLevel: level }
+      }
+    };
+    if (json) body.generationConfig.responseMimeType = 'application/json';
+    const res = await geminiRaw(model, body, CFG.FALLBACK_MODEL);
+    const parts = res.data?.candidates?.[0]?.content?.parts || [];
+    const text = parts.filter(p => p.text && !p.thought).map(p => p.text).join('').trim();
+    if (!text) throw new Error('AIから回答が得られませんでした');
+    return text;
+  }
+
+  /* ============================================================
+   *  ナレーション用メタ発言フィルタ
+   * ============================================================ */
+  const META_LINE_PATTERNS = [
+    /^(はい|ええ|もちろん)[、,。！!\s]*(です)?[。！!]?$/,
+    /(承知|了解|かしこまり|わかり)(いた)?し?まし(た|て)/,
+    /以下(の|に)(文章|文|テキスト|内容|原稿|ナレーション)/,
+    /読み上げ(ます|ますね|てください|させていただきます|いたします|用)/,
+    /(ナレーション|原稿|読み上げ)(案|文|テキスト)?(を|は)?(作成|用意|お届け)/,
+    /^(ナレーション|原稿|本文|テキスト)\s*[:：]\s*$/,
+    /^#+\s/, /^[-*=]{3,}$/,
+    /(いかがでしょうか|ご確認ください|お役に立て)/
+  ];
+  function cleanNarration(raw) {
+    let t = String(raw || '').replace(/\r/g, '');
+    t = t.replace(/```[\s\S]*?```/g, m => m.replace(/```\w*/g, ''));
+    t = t.replace(/\*\*|__|[*#>`]/g, '');
+    t = t.replace(/^(ナレーション|原稿|本文)\s*[:：]\s*/gm, '');
+    t = t.replace(/[（(][^）)]*(声|トーン|間|ゆっくり|明るく|BGM|効果音|SE)[^）)]*[）)]/g, ''); // 演出指示
+    let lines = t.split('\n').map(s => s.trim());
+    lines = lines.filter(l => l && !META_LINE_PATTERNS.some(re => re.test(l)));
+    t = lines.join('\n');
+    // 行内の前置き（「はい、承知しました。」など）を先頭から除去
+    t = t.replace(/^(はい[、,]?\s*)?(承知(いた)?しました|かしこまりました|了解(いた)?しました|わかりました)[。！!、]?\s*/, '');
+    t = t.replace(/^「([\s\S]*)」$/, '$1');
+    return t.trim();
+  }
+
+  /* ============================================================
+   *  Gemini TTS（失敗時はブラウザ読み上げにフォールバック）
+   * ============================================================ */
+  let currentAudio = null;
+  function stopSpeaking() {
+    if (currentAudio) { currentAudio.pause(); currentAudio = null; }
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    speakQueueToken++;
+  }
+  let speakQueueToken = 0;
+
+  function pcmToWav(b64, sampleRate = 24000) {
+    const bin = atob(b64); const len = bin.length;
+    const buf = new ArrayBuffer(44 + len); const v = new DataView(buf);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + len, true); w(8, 'WAVE'); w(12, 'fmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    w(36, 'data'); v.setUint32(40, len, true);
+    const u8 = new Uint8Array(buf, 44); for (let i = 0; i < len; i++) u8[i] = bin.charCodeAt(i);
+    return new Blob([buf], { type: 'audio/wav' });
+  }
+
+  function splitForTTS(text, max = 600) {
+    const sentences = text.split(/(?<=[。！？!?\n])/);
+    const out = []; let cur = '';
+    for (const s of sentences) {
+      if ((cur + s).length > max && cur) { out.push(cur); cur = ''; }
+      cur += s;
+    }
+    if (cur.trim()) out.push(cur);
+    return out;
+  }
+
+  function browserSpeak(text) {
+    return new Promise((resolve) => {
+      if (!window.speechSynthesis) return resolve();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'ja-JP'; u.rate = 0.95;
+      u.onend = resolve; u.onerror = resolve;
+      speechSynthesis.speak(u);
+    });
+  }
+
+  async function geminiTTSChunk(text) {
+    const voice = settings().voice || CFG.TTS_DEFAULT_VOICE || 'Kore';
+    const body = {
+      contents: [{ parts: [{ text }] }],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
+      }
+    };
+    const res = await geminiRaw(CFG.TTS_MODEL, body, CFG.TTS_FALLBACK_MODEL);
+    const part = (res.data?.candidates?.[0]?.content?.parts || []).find(p => p.inlineData);
+    if (!part) throw new Error('音声データが返りませんでした');
+    const rate = Number((part.inlineData.mimeType.match(/rate=(\d+)/) || [])[1] || 24000);
+    return URL.createObjectURL(pcmToWav(part.inlineData.data, rate));
+  }
+
+  async function speak(rawText) {
+    stopSpeaking();
+    const text = cleanNarration(rawText);
+    if (!text) return toast('読み上げる文章がありません', true);
+    const token = ++speakQueueToken;
+    const chunks = splitForTTS(text);
+    if ((settings().ttsEngine || 'gemini') === 'browser') {
+      for (const c of chunks) { if (token !== speakQueueToken) return; await browserSpeak(c); }
+      return;
+    }
+    toast('🔊 音声を作成しています…');
+    // 先読みしながら順番に再生
+    let next = geminiTTSChunk(chunks[0]).catch(e => e);
+    for (let i = 0; i < chunks.length; i++) {
+      const urlOrErr = await next;
+      if (token !== speakQueueToken) return;
+      if (i + 1 < chunks.length) next = geminiTTSChunk(chunks[i + 1]).catch(e => e);
+      if (urlOrErr instanceof Error) {
+        if (i === 0) toast('Gemini TTSが使えないため、ブラウザの声で読み上げます');
+        await browserSpeak(chunks[i]);
+        continue;
+      }
+      await new Promise((resolve) => {
+        currentAudio = new Audio(urlOrErr);
+        currentAudio.onended = resolve; currentAudio.onerror = resolve;
+        currentAudio.play().catch(resolve);
+      });
+    }
+  }
+
+  /* ============================================================
+   *  音声入力（Web Speech API）— 間が空いても途切れない
+   * ============================================================ */
+  const Voice = (() => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let rec = null, active = false, target = null, btn = null;
+    let base = '', committed = '', silenceTimer = null;
+    const SILENCE_MS = (CFG.SPEECH_SILENCE_SECONDS || 8) * 1000;
+
+    function render(interim = '') {
+      if (!target) return;
+      const sep = base && !/[\s\n]$/.test(base) ? '\n' : '';
+      target.value = base + (committed || interim ? sep : '') + committed + interim;
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    function armSilence() {
+      clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(() => { if (active) { stop(); toast(`${CFG.SPEECH_SILENCE_SECONDS || 8}秒間お話がなかったので区切りました`); } }, SILENCE_MS);
+    }
+    function start(el, button) {
+      if (!SR) return toast('このブラウザは音声入力に対応していません（Chrome / Edge / Safariをお使いください）', true);
+      if (active) stop();
+      target = el; btn = button; base = el.value; committed = ''; active = true;
+      rec = new SR();
+      rec.lang = 'ja-JP';
+      rec.continuous = true;        // 連続認識
+      rec.interimResults = true;    // 途中経過も表示
+      rec.maxAlternatives = 1;
+      rec.onresult = (e) => {
+        let interim = '';
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const r = e.results[i];
+          if (r.isFinal) committed += r[0].transcript.trim() + (/[。？！?!]$/.test(r[0].transcript.trim()) ? '' : '、');
+          else interim += r[0].transcript;
+        }
+        render(interim);
+        armSilence();
+      };
+      rec.onerror = (e) => {
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+          toast('マイクの使用が許可されていません。ブラウザの設定をご確認ください', true); stop();
+        }
+        // 'no-speech' / 'aborted' / 'network' は onend で自動再開
+      };
+      rec.onend = () => {
+        if (active) { // ブラウザ側で切れても、停止を押すまで自動で再開
+          try { rec.start(); } catch { setTimeout(() => { if (active) try { rec.start(); } catch {} }, 300); }
+        }
+      };
+      try { rec.start(); } catch {}
+      btn && btn.classList.add('recording');
+      $('#micIndicator').hidden = false;
+      armSilence();
+    }
+    function stop() {
+      active = false; clearTimeout(silenceTimer);
+      if (rec) { try { rec.stop(); } catch {} }
+      committed = committed.replace(/、$/, '。');
+      render('');
+      btn && btn.classList.remove('recording');
+      $('#micIndicator').hidden = true;
+    }
+    return { start, stop, isActive: () => active, target: () => target };
+  })();
+
+  function bindMicButtons(root = document) {
+    $$('.mic-btn', root).forEach(b => {
+      if (b.dataset.bound) return; b.dataset.bound = '1';
+      b.addEventListener('click', () => {
+        const el = b.dataset.micEl ? $('#' + b.dataset.micEl) : $(`[name="${b.dataset.mic}"]`, $('#projectForm'));
+        if (Voice.isActive() && Voice.target() === el) Voice.stop();
+        else Voice.start(el, b);
+      });
+    });
+  }
+
+  /* ============================================================
+   *  パスワード表示切替
+   * ============================================================ */
+  document.addEventListener('click', (e) => {
+    const eye = e.target.closest('.pw-eye');
+    if (!eye) return;
+    const input = eye.parentElement.querySelector('input');
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    eye.classList.toggle('showing', show);
+    eye.textContent = show ? '🙈' : '👁️';
+  });
+
+  /* ============================================================
+   *  認証
+   * ============================================================ */
+  function setAuthTab(name) {
+    $$('[data-auth-tab]').forEach(t => t.classList.toggle('active', t.dataset.authTab === name));
+    $$('.auth-pane').forEach(p => { p.hidden = p.dataset.pane !== name; });
+  }
+  $$('[data-auth-tab]').forEach(t => t.addEventListener('click', () => setAuthTab(t.dataset.authTab)));
+
+  // 同意チェック → 登録ボタン有効化
+  const regForm = $('#registerForm');
+  const agreeNames = ['copyright', 'selfResponsibility', 'disclaimer', 'parties'];
+  regForm.addEventListener('change', () => {
+    $('#registerBtn').disabled = !agreeNames.every(n => regForm[n].checked);
+  });
+
+  function showTempPw(pw) {
+    $('#tempPwText').textContent = pw;
+    $('#tempPwBox').hidden = false;
+  }
+  $('#copyTempPw').addEventListener('click', () => copyText($('#tempPwText').textContent));
+
+  regForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = regForm;
+    const agreed = Object.fromEntries(agreeNames.map(n => [n, f[n].checked]));
+    loading(true, '登録しています…');
+    try {
+      const r = await api('register', { name: f.name.value, email: f.email.value, agreed });
+      showTempPw(r.tempPassword);
+      toast(r.mailed ? '仮パスワードをメールでもお送りしました' : '仮パスワードを控えてからログインしてください');
+      $('#loginForm').email.value = f.email.value;
+      setAuthTab('login');
+      f.reset(); $('#registerBtn').disabled = true;
+    } catch (err) { toast(err.message, true); }
+    finally { loading(false); }
+  });
+
+  $('#loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    loading(true, 'ログインしています…');
+    try {
+      const r = await api('login', { email: f.email.value, password: f.password.value });
+      state.token = r.token; localStorage.setItem(LS.token, r.token);
+      state.user = r.user;
+      f.password.value = '';
+      $('#tempPwBox').hidden = true;
+      afterLogin(r.mustChange);
+    } catch (err) { toast(err.message, true); }
+    finally { loading(false); }
+  });
+
+  $('#forgotForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    loading(true, '確認しています…');
+    try {
+      const r = await api('resetPassword', { email: f.email.value, name: f.name.value });
+      if (r.tempPassword) showTempPw(r.tempPassword);
+      toast(r.message);
+      $('#loginForm').email.value = f.email.value;
+      setAuthTab('login');
+    } catch (err) { toast(err.message, true); }
+    finally { loading(false); }
+  });
+
+  $('#changePwForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    if (f.newPassword.value !== f.newPassword2.value) return toast('新しいパスワードが一致しません', true);
+    if (f.newPassword.value === f.oldPassword.value) return toast('仮パスワードとは別のパスワードにしてください', true);
+    loading(true, '変更しています…');
+    try {
+      await api('changePassword', { oldPassword: f.oldPassword.value, newPassword: f.newPassword.value });
+      f.reset();
+      toast('パスワードを変更しました。ようこそ！');
+      afterLogin(false);
+    } catch (err) { toast(err.message, true); }
+    finally { loading(false); }
+  });
+
+  $('#logoutBtn').addEventListener('click', async () => {
+    try { await api('logout'); } catch {}
+    forceLogout('ログアウトしました');
+  });
+
+  function forceLogout(msg) {
+    state.token = ''; state.user = null; state.current = null;
+    localStorage.removeItem(LS.token);
+    $('#userBox').hidden = true;
+    showView('authView'); setAuthTab('login');
+    if (msg) toast(msg);
+  }
+
+  async function afterLogin(mustChange) {
+    $('#userBox').hidden = false;
+    $('#userName').textContent = (state.user?.name || '') + ' さん';
+    if (mustChange) { showView('changePwView'); return; }
+    showView('mainView');
+    await refreshProjects();
+    if (state.pendingOpenId) {
+      const id = state.pendingOpenId; state.pendingOpenId = null;
+      history.replaceState(null, '', location.pathname);
+      openProject(id);
+    }
+  }
+
+  /* ============================================================
+   *  メインタブ
+   * ============================================================ */
+  function setMainTab(name) {
+    $$('[data-main-tab]').forEach(t => t.classList.toggle('active', t.dataset.mainTab === name));
+    $$('[data-main-pane]').forEach(p => { p.hidden = p.dataset.mainPane !== name; });
+    if (name === 'sharing') renderSharingTable();
+  }
+  $$('[data-main-tab]').forEach(t => t.addEventListener('click', () => setMainTab(t.dataset.mainTab)));
+
+  /* ============================================================
+   *  プロジェクト一覧
+   * ============================================================ */
+  async function refreshProjects() {
+    try {
+      const r = await api('listProjects');
+      state.projects = { mine: r.mine || [], shared: r.shared || [] };
+      renderLists();
+    } catch (err) { toast(err.message, true); }
+  }
+
+  function renderLists() {
+    const item = (p, shared) => `
+      <li data-id="${esc(p.id)}" class="${state.current?.id === p.id ? 'active' : ''}">
+        <span class="t">💿 ${esc(p.title)}</span>
+        <span class="m">${shared ? '👤 ' + esc(p.ownerName) + '　' : (p.visibility === 'shared' ? '🌐 公開中(' + p.memberCount + '人)　' : '🔒 非公開　')}
+        ${p.trackCount}曲・${esc(p.status || '下書き')}</span>
+      </li>`;
+    $('#myList').innerHTML = state.projects.mine.map(p => item(p, false)).join('') || '<li class="none">まだありません</li>';
+    $('#sharedList').innerHTML = state.projects.shared.map(p => item(p, true)).join('') || '<li class="none">共有されたCDはありません</li>';
+    $$('.proj-list li[data-id]').forEach(li => li.addEventListener('click', () => openProject(li.dataset.id)));
+  }
+
+  /* ============================================================
+   *  プロジェクト編集
+   * ============================================================ */
+  const form = $('#projectForm');
+  const emptyData = () => ({
+    artist: '', copies: 1, status: '下書き', tracks: [{ title: '', artist: '', time: '' }],
+    labelMemo: '', jacketUrl: '', audioFiles: [], videos: [], notes: '', narration: ''
+  });
+
+  $('#newProjectBtn').addEventListener('click', () => {
+    setMainTab('projects');
+    state.current = { id: null, title: '', isOwner: true, visibility: 'private', ownerName: state.user?.name, data: emptyData() };
+    renderEditor();
+    form.title.focus();
+  });
+
+  async function openProject(id) {
+    setMainTab('projects');
+    loading(true, '読み込み中…');
+    try {
+      const r = await api('getProject', { id });
+      state.current = r.project;
+      state.current.data = Object.assign(emptyData(), r.project.data || {});
+      renderEditor();
+      renderLists();
+      if (state.current.isOwner) loadMembers();
+    } catch (err) { toast(err.message, true); }
+    finally { loading(false); }
+  }
+
+  function renderEditor() {
+    const p = state.current;
+    $('#editorEmpty').hidden = !!p; form.hidden = !p;
+    if (!p) return;
+    const d = p.data;
+    form.classList.toggle('readonly', !p.isOwner);
+    form.title.value = p.title || '';
+    form.artist.value = d.artist || '';
+    form.copies.value = d.copies || 1;
+    form.status.value = d.status || '下書き';
+    form.labelMemo.value = d.labelMemo || '';
+    form.jacketUrl.value = d.jacketUrl || '';
+    form.notes.value = d.notes || '';
+    form.narration.value = d.narration || '';
+    $('#ownerLine').textContent = p.isOwner
+      ? (p.id ? `作成：${fmtDate(p.createdAt)}　更新：${fmtDate(p.updatedAt)}` : '新規作成中（保存すると「非公開」で登録されます）')
+      : `👤 ${p.ownerName} さんから共有されたCDです（閲覧のみ）`;
+    renderVisibility();
+    renderTracks(); renderJacket(); renderAudio(); renderVideos();
+    $('#aiResult').hidden = true;
+    if (!p.id) $('#memberBody').innerHTML = '<tr><td colspan="4" class="hint">保存後に公開先を設定できます</td></tr>';
+    bindMicButtons(form);
+  }
+
+  function renderVisibility() {
+    const shared = state.current?.visibility === 'shared';
+    $('#visSwitch').setAttribute('aria-checked', String(shared));
+    $('#visLabel').textContent = shared ? '限定公開中（指定メンバーのみ）' : '非公開（自分だけ）';
+    const b = $('#visBadge');
+    b.textContent = shared ? '🌐 限定公開' : '🔒 非公開';
+    b.className = 'badge ' + (shared ? 'badge-shared' : 'badge-private');
+  }
+
+  function collectForm() {
+    const p = state.current;
+    p.title = form.title.value.trim() || '無題のCD';
+    Object.assign(p.data, {
+      title: p.title,
+      artist: form.artist.value.trim(),
+      copies: Math.max(1, Number(form.copies.value) || 1),
+      status: form.status.value,
+      labelMemo: form.labelMemo.value,
+      jacketUrl: form.jacketUrl.value.trim(),
+      notes: form.notes.value,
+      narration: form.narration.value
+    });
+    readTracks();
+    return p;
+  }
+
+  async function saveCurrent(silent = false) {
+    const p = collectForm();
+    if (!silent) loading(true, '保存しています…');
+    try {
+      const r = await api('saveProject', { project: { id: p.id, title: p.title, data: p.data } });
+      const wasNew = !p.id;
+      state.current = Object.assign(r.project, { data: Object.assign(emptyData(), r.project.data) });
+      if (!silent) toast(wasNew ? '保存しました（非公開で登録されました）' : '保存しました');
+      renderEditor();
+      await refreshProjects();
+      if (wasNew) loadMembers();
+      return true;
+    } catch (err) { toast(err.message, true); return false; }
+    finally { if (!silent) loading(false); }
+  }
+
+  form.addEventListener('submit', (e) => { e.preventDefault(); saveCurrent(); });
+
+  $('#deleteBtn').addEventListener('click', async () => {
+    const p = state.current;
+    if (!p?.id) { state.current = null; renderEditor(); return; }
+    if (!confirm(`「${p.title}」を削除します。よろしいですか？（元に戻せません）`)) return;
+    loading(true, '削除しています…');
+    try {
+      await api('deleteProject', { id: p.id });
+      state.current = null; renderEditor(); await refreshProjects(); toast('削除しました');
+    } catch (err) { toast(err.message, true); }
+    finally { loading(false); }
+  });
+
+  /* ---------- 曲目 ---------- */
+  function readTracks() {
+    state.current.data.tracks = $$('#trackBody tr').map(tr => ({
+      title: $('[data-f=title]', tr).value.trim(),
+      artist: $('[data-f=artist]', tr).value.trim(),
+      time: $('[data-f=time]', tr).value.trim()
+    }));
+  }
+  function toSec(t) {
+    const m = String(t || '').match(/^(\d+):(\d{1,2})$/);
+    return m ? Number(m[1]) * 60 + Number(m[2]) : 0;
+  }
+  function updateTotal() {
+    const sec = $$('#trackBody [data-f=time]').reduce((a, el) => a + toSec(el.value.trim()), 0);
+    const over = sec > 80 * 60;
+    $('#totalTime').textContent = `合計 ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}${over ? '（⚠️ CD-R 80分を超えています）' : ' / 80:00'}`;
+    $('#totalTime').style.color = over ? 'var(--danger)' : '';
+  }
+  function renderTracks() {
+    const tracks = state.current.data.tracks || [];
+    $('#trackBody').innerHTML = tracks.map((t, i) => `
+      <tr>
+        <td>${i + 1}</td>
+        <td><input type="text" data-f="title" value="${esc(t.title)}" placeholder="曲名"></td>
+        <td><input type="text" data-f="artist" value="${esc(t.artist)}" placeholder="アーティスト"></td>
+        <td><input type="text" data-f="time" value="${esc(t.time)}" placeholder="3:45" inputmode="numeric"></td>
+        <td class="owner-only">
+          <button type="button" class="mini" data-act="up" data-i="${i}" title="上へ">▲</button>
+          <button type="button" class="mini" data-act="down" data-i="${i}" title="下へ">▼</button>
+          <button type="button" class="mini" data-act="del" data-i="${i}" title="削除">✕</button>
+        </td>
+      </tr>`).join('');
+    updateTotal();
+  }
+  $('#trackBody').addEventListener('input', (e) => { if (e.target.dataset.f === 'time') updateTotal(); });
+  $('#trackBody').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    readTracks();
+    const t = state.current.data.tracks; const i = Number(b.dataset.i);
+    if (b.dataset.act === 'up' && i > 0) [t[i - 1], t[i]] = [t[i], t[i - 1]];
+    if (b.dataset.act === 'down' && i < t.length - 1) [t[i + 1], t[i]] = [t[i], t[i + 1]];
+    if (b.dataset.act === 'del') t.splice(i, 1);
+    renderTracks();
+  });
+  $('#addTrackBtn').addEventListener('click', () => {
+    readTracks();
+    state.current.data.tracks.push({ title: '', artist: form.artist.value || '', time: '' });
+    renderTracks();
+    const rows = $$('#trackBody tr'); $('[data-f=title]', rows[rows.length - 1]).focus();
+  });
+
+  /* ---------- メディアURL解析 ---------- */
+  function driveId(url) {
+    const m = String(url).match(/\/file\/d\/([\w-]{10,})/) || String(url).match(/[?&]id=([\w-]{10,})/);
+    return m ? m[1] : null;
+  }
+  function youtubeId(url) {
+    const m = String(url).match(/(?:youtu\.be\/|v=|shorts\/|embed\/)([\w-]{11})/);
+    return m ? m[1] : null;
+  }
+  function mediaEmbed(url, kind = 'video') {
+    if (!url) return '';
+    const u = esc(url);
+    if (/^(data:|blob:)/.test(url)) {
+      return kind === 'audio' ? `<audio controls src="${u}"></audio>` : `<video controls src="${u}"></video>`;
+    }
+    const yt = youtubeId(url);
+    if (yt) return `<iframe src="https://www.youtube.com/embed/${yt}" allowfullscreen loading="lazy"></iframe>`;
+    const dId = driveId(url);
+    if (dId) {
+      return kind === 'audio'
+        ? `<iframe src="https://drive.google.com/file/d/${dId}/preview" style="width:100%;max-width:360px;height:60px;border:0" loading="lazy"></iframe>`
+        : `<iframe src="https://drive.google.com/file/d/${dId}/preview" allow="autoplay" allowfullscreen loading="lazy"></iframe>`;
+    }
+    if (/\.(mp4|webm|mov)(\?|$)/i.test(url)) return `<video controls src="${u}"></video>`;
+    if (/\.(mp3|wav|m4a|ogg|flac)(\?|$)/i.test(url)) return `<audio controls src="${u}"></audio>`;
+    return `<a href="${u}" target="_blank" rel="noopener">リンクを開く ↗</a>`;
+  }
+  function imageSrc(url) {
+    const dId = driveId(url);
+    return dId ? `https://drive.google.com/thumbnail?id=${dId}&sz=w600` : url;
+  }
+
+  /* ---------- ジャケット ---------- */
+  function renderJacket() {
+    const url = form.jacketUrl.value.trim();
+    const img = $('#jacketPreview');
+    img.hidden = !url;
+    if (url) { img.src = imageSrc(url); img.onerror = () => { img.hidden = true; }; }
+  }
+  form.jacketUrl.addEventListener('change', renderJacket);
+
+  /* ---------- 音声 ---------- */
+  function renderAudio() {
+    const list = state.current.data.audioFiles || [];
+    $('#audioList').innerHTML = list.map((a, i) => `
+      <li>
+        <span class="name">🎵 ${esc(a.name)}</span>
+        ${mediaEmbed(a.url, 'audio')}
+        ${/^(data:|blob:)/.test(a.url) ? '' : `<a href="${esc(a.url)}" target="_blank" rel="noopener">Driveで開く ↗</a>`}
+        <button type="button" class="mini owner-only" data-del-audio="${i}">✕</button>
+      </li>`).join('') || '<li class="hint">まだ登録されていません</li>';
+  }
+  $('#audioList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-del-audio]'); if (!b) return;
+    state.current.data.audioFiles.splice(Number(b.dataset.delAudio), 1); renderAudio();
+  });
+  $('#addAudioLinkBtn').addEventListener('click', () => {
+    const url = $('#audioLinkUrl').value.trim(); if (!url) return toast('Driveの共有リンクを入力してください', true);
+    state.current.data.audioFiles.push({ name: $('#audioLinkName').value.trim() || '音源', url, source: 'link' });
+    $('#audioLinkUrl').value = ''; $('#audioLinkName').value = '';
+    renderAudio(); toast('登録しました（保存を押すと確定します）');
+  });
+
+  /* ---------- Earth Studio 映像 ---------- */
+  function renderVideos() {
+    const list = state.current.data.videos || [];
+    $('#videoList').innerHTML = list.map((v, i) => `
+      <div class="video-card">
+        ${mediaEmbed(v.url, 'video')}
+        <div class="cap"><span>🌏 ${esc(v.title)}</span><button type="button" class="mini owner-only" data-del-video="${i}">✕</button></div>
+      </div>`).join('') || '<p class="hint">まだ映像はありません</p>';
+  }
+  $('#videoList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-del-video]'); if (!b) return;
+    state.current.data.videos.splice(Number(b.dataset.delVideo), 1); renderVideos();
+  });
+  $('#addVideoBtn').addEventListener('click', () => {
+    const url = $('#videoUrl').value.trim(); if (!url) return toast('映像のURLを入力してください', true);
+    state.current.data.videos.push({ title: $('#videoTitle').value.trim() || 'Earth Studio映像', url, source: 'link' });
+    $('#videoUrl').value = ''; $('#videoTitle').value = '';
+    renderVideos(); toast('登録しました（保存を押すと確定します）');
+  });
+
+  /* ---------- Driveアップロード ---------- */
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result).split(',')[1]);
+      fr.onerror = reject;
+      fr.readAsDataURL(file);
+    });
+  }
+  $$('[data-upload]').forEach(input => input.addEventListener('change', async () => {
+    const file = input.files[0]; input.value = '';
+    if (!file) return;
+    const max = CFG.MAX_UPLOAD_MB || 25;
+    if (file.size > max * 1048576) return toast(`${max}MBを超えるファイルは、Driveに直接アップしてから共有リンクを登録してください`, true);
+    if (!state.current.id) { if (!(await saveCurrent(true))) return; }
+    loading(true, `アップロード中…（${(file.size / 1048576).toFixed(1)}MB）`);
+    try {
+      const base64 = await fileToBase64(file);
+      const kind = input.dataset.upload;
+      const r = await api('uploadFile', { projectId: state.current.id, kind, name: file.name, mimeType: file.type, base64 });
+      const f = r.file;
+      if (kind === 'jacket') { form.jacketUrl.value = f.url; renderJacket(); }
+      if (kind === 'audio') { readTracks(); state.current.data.audioFiles.push({ name: f.name, url: f.url, fileId: f.fileId, source: 'upload' }); renderAudio(); }
+      if (kind === 'video') { state.current.data.videos.push({ title: f.name.replace(/\.\w+$/, ''), url: f.url, fileId: f.fileId, source: 'upload' }); renderVideos(); }
+      await saveCurrent(true);
+      toast('アップロードして保存しました');
+    } catch (err) { toast(err.message, true); }
+    finally { loading(false); }
+  }));
+
+  /* ============================================================
+   *  公開範囲・メンバー・LINE共有
+   * ============================================================ */
+  async function loadMembers() {
+    if (!state.current?.id || !state.current.isOwner) return;
+    try {
+      const r = await api('listPermissions', { projectId: state.current.id });
+      renderMembers(r.members);
+    } catch (err) { toast(err.message, true); }
+  }
+  function renderMembers(members) {
+    $('#memberBody').innerHTML = members.map(m => `
+      <tr><td>👤 ${esc(m.name)}</td><td>${esc(m.emailMasked)}</td><td>${fmtDate(m.addedAt)}</td>
+      <td><button type="button" class="btn btn-danger btn-sm" data-remove="${esc(m.userId)}">解除</button></td></tr>`).join('')
+      || '<tr><td colspan="4" class="hint">まだ公開先メンバーはいません。上の検索から追加してください。</td></tr>';
+  }
+  $('#memberBody').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-remove]'); if (!b) return;
+    try {
+      const r = await api('removeMember', { projectId: state.current.id, userId: b.dataset.remove });
+      renderMembers(r.members); refreshProjects(); toast('公開先から外しました');
+    } catch (err) { toast(err.message, true); }
+  });
+
+  async function setVisibility(id, visibility) {
+    const r = await api('setVisibility', { id, visibility });
+    if (state.current?.id === id) { state.current.visibility = r.visibility; renderVisibility(); }
+    await refreshProjects();
+    return r.visibility;
+  }
+  $('#visSwitch').addEventListener('click', async () => {
+    if (!state.current?.id) { if (!(await saveCurrent(true))) return; }
+    const next = state.current.visibility === 'shared' ? 'private' : 'shared';
+    try {
+      await setVisibility(state.current.id, next);
+      toast(next === 'shared' ? '限定公開にしました。公開先メンバーを追加してください' : '非公開にしました');
+    } catch (err) { toast(err.message, true); }
+  });
+
+  async function searchMembers() {
+    const q = $('#memberQuery').value.trim();
+    if (q.length < 2) return toast('2文字以上で検索してください', true);
+    try {
+      const r = await api('searchUsers', { q });
+      $('#memberResults').innerHTML = r.users.map(u => `
+        <li><span>👤 <b>${esc(u.name)}</b>　${esc(u.emailMasked)}　<small>${esc(u.id)}</small></span>
+        <button type="button" class="btn btn-primary btn-sm" data-add="${esc(u.id)}">＋ 追加</button></li>`).join('')
+        || '<li class="hint">該当する会員がいません（相手にも会員登録してもらってください）</li>';
+    } catch (err) { toast(err.message, true); }
+  }
+  $('#memberSearchBtn').addEventListener('click', searchMembers);
+  $('#memberQuery').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); searchMembers(); } });
+  $('#memberResults').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-add]'); if (!b) return;
+    if (!state.current?.id) { if (!(await saveCurrent(true))) return; }
+    try {
+      const r = await api('addMember', { projectId: state.current.id, userId: b.dataset.add });
+      renderMembers(r.members);
+      b.closest('li').remove();
+      if (state.current.visibility !== 'shared' && confirm('メンバーを追加しました。このCDを「限定公開」に切り替えますか？')) {
+        await setVisibility(state.current.id, 'shared');
+      }
+      refreshProjects();
+      toast('公開先に追加しました');
+    } catch (err) { toast(err.message, true); }
+  });
+
+  function shareUrl(id) { return `${location.origin}${location.pathname}?p=${encodeURIComponent(id)}`; }
+  function shareMessage(p) {
+    return `🎵「${p.title}」のCDを${state.user?.name || ''}が共有しました。\n` +
+      `${(p.data?.tracks || []).length}曲入り${p.data?.notes ? '・メッセージ付き' : ''}です。\n` +
+      `▼こちらから（${CFG.APP_NAME}にログインしてご覧ください）\n${shareUrl(p.id)}`;
+  }
+  async function ensureSharable() {
+    if (!state.current?.id) { if (!(await saveCurrent(true))) return false; }
+    if (state.current.visibility !== 'shared') {
+      if (!confirm('このCDは「非公開」です。限定公開にして共有しますか？')) return false;
+      await setVisibility(state.current.id, 'shared');
+    }
+    return true;
+  }
+  $('#lineShareBtn').addEventListener('click', async () => {
+    if (!(await ensureSharable())) return;
+    window.open('https://line.me/R/msg/text/?' + encodeURIComponent(shareMessage(state.current)), '_blank', 'noopener');
+  });
+  $('#copyLinkBtn').addEventListener('click', async () => {
+    if (!(await ensureSharable())) return;
+    copyText(shareMessage(state.current));
+  });
+
+  /* ---------- 公開管理一覧 ---------- */
+  function renderSharingTable() {
+    const rows = state.projects.mine;
+    $('#sharingBody').innerHTML = rows.map(p => `
+      <tr>
+        <td><b>💿 ${esc(p.title)}</b></td>
+        <td><button type="button" class="switch" role="switch" aria-checked="${p.visibility === 'shared'}" data-toggle="${esc(p.id)}"><span></span></button>
+          <small>${p.visibility === 'shared' ? '限定公開' : '非公開'}</small></td>
+        <td>${p.memberCount}人</td>
+        <td>${fmtDate(p.updatedAt)}</td>
+        <td class="btn-row" style="margin:0">
+          <button type="button" class="btn btn-ghost btn-sm" data-manage="${esc(p.id)}">👪 メンバー管理</button>
+          <button type="button" class="btn btn-line btn-sm" data-line="${esc(p.id)}">LINE</button>
+        </td>
+      </tr>`).join('') || '<tr><td colspan="5" class="hint">まだCDがありません</td></tr>';
+  }
+  $('#sharingBody').addEventListener('click', async (e) => {
+    const t = e.target.closest('[data-toggle]');
+    const m = e.target.closest('[data-manage]');
+    const l = e.target.closest('[data-line]');
+    try {
+      if (t) {
+        const p = state.projects.mine.find(x => x.id === t.dataset.toggle);
+        await setVisibility(p.id, p.visibility === 'shared' ? 'private' : 'shared');
+        renderSharingTable(); toast('公開設定を切り替えました');
+      }
+      if (m) { await openProject(m.dataset.manage); $('.share-box').scrollIntoView({ behavior: 'smooth' }); }
+      if (l) {
+        const p = state.projects.mine.find(x => x.id === l.dataset.line);
+        if (p.visibility !== 'shared') return toast('先に「限定公開」に切り替えてください', true);
+        window.open('https://line.me/R/msg/text/?' + encodeURIComponent(shareMessage({ id: p.id, title: p.title, data: { tracks: new Array(p.trackCount) } })), '_blank', 'noopener');
+      }
+    } catch (err) { toast(err.message, true); }
+  });
+
+  /* ============================================================
+   *  AIアシスト（ダビング構成・レーベル文・ナレーション）
+   * ============================================================ */
+  function projectSummaryText() {
+    const p = collectForm(); const d = p.data;
+    const tracks = d.tracks.filter(t => t.title).map((t, i) => `${i + 1}. ${t.title}${t.artist ? ' / ' + t.artist : ''}${t.time ? ' (' + t.time + ')' : ''}`).join('\n');
+    return `CDタイトル: ${p.title}\nアーティスト/作成者: ${d.artist || '不明'}\n枚数: ${d.copies}\n曲目:\n${tracks || '(未入力)'}\nメモ: ${d.notes || 'なし'}`;
+  }
+  function showAiResult(html) { const b = $('#aiResult'); b.hidden = false; b.innerHTML = html; }
+
+  $('#aiOrderBtn').addEventListener('click', async () => {
+    const tracks = (collectForm().data.tracks || []).filter(t => t.title);
+    if (tracks.length < 2) return toast('曲を2曲以上入力してください', true);
+    loading(true, 'AIが曲順を考えています…');
+    try {
+      const text = await askGemini({
+        task: 'analysis', json: true,
+        system: '入力された曲目だけを使い、曲を追加・削除しないでください。出力はJSONのみ。',
+        prompt: `次のCDの曲順と構成を提案してください。聴きやすさ（盛り上がり・落ち着き・締め）や思い出の流れを考慮します。\n` +
+          `出力形式: {"order":[元の曲番号(1始まり)...], "concept":"構成の狙い(60字以内)", "points":["ポイント1","ポイント2","ポイント3"]}\n\n${projectSummaryText()}`
+      });
+      const j = JSON.parse(text.replace(/^```json|```$/g, '').trim());
+      const order = (j.order || []).map(n => tracks[n - 1]).filter(Boolean);
+      const valid = order.length === tracks.length;
+      showAiResult(`<b>🎼 ${esc(j.concept || '構成案')}</b>\n${order.map((t, i) => `${i + 1}. ${esc(t.title)}`).join('\n')}\n\n` +
+        (j.points || []).map(p => '・' + esc(p)).join('\n') +
+        (valid ? `\n\n<button type="button" class="btn btn-primary btn-sm" id="applyOrderBtn">この曲順を反映する</button>` : '\n\n⚠️ 曲数が一致しないため自動反映できません'));
+      if (valid) $('#applyOrderBtn').onclick = () => { state.current.data.tracks = order.concat(state.current.data.tracks.filter(t => !t.title)); renderTracks(); toast('反映しました（保存を押すと確定）'); };
+    } catch (err) { toast(err.message, true); }
+    finally { loading(false); }
+  });
+
+  $('#aiLabelBtn').addEventListener('click', async () => {
+    loading(true, 'AIがレーベル文案を作っています…');
+    try {
+      const text = await askGemini({
+        task: 'chat',
+        prompt: `次のCDのレーベル面（盤面）とジャケットに載せる文案を3パターン作ってください。各パターンは「キャッチコピー(15字以内)」「サブタイトル(25字以内)」「デザインのヒント(1行)」で。\n\n${projectSummaryText()}\nレーベルメモ: ${form.labelMemo.value || 'なし'}`
+      });
+      showAiResult(esc(text) + `\n\n<button type="button" class="btn btn-ghost btn-sm" id="appendLabelBtn">レーベルメモに追記</button>`);
+      $('#appendLabelBtn').onclick = () => { form.labelMemo.value = (form.labelMemo.value ? form.labelMemo.value + '\n\n' : '') + text; toast('追記しました'); };
+    } catch (err) { toast(err.message, true); }
+    finally { loading(false); }
+  });
+
+  const NARRATION_SYSTEM =
+    'あなたはナレーション原稿の本文だけを出力する装置です。' +
+    '出力はそのまま音声合成で読み上げられます。次のものは絶対に出力しないでください：' +
+    '「はい」「承知しました」「かしこまりました」などの返事、「以下の文章を読み上げます」「〜で読み上げてください」などの前置き・説明・指示、' +
+    '見出し、記号、箇条書き、括弧書きの演出指示（例：（明るく））、締めの問いかけ。' +
+    '一文目からナレーション本文を始め、最後の一文で終えてください。';
+
+  $('#aiNarrationBtn').addEventListener('click', async () => {
+    loading(true, 'AIが紹介ナレーションを書いています…');
+    try {
+      const text = await askGemini({
+        task: 'chat', system: NARRATION_SYSTEM,
+        prompt: `次のCDを、贈る相手に向けてあたたかく紹介する200〜300字のナレーション本文。\n\n${projectSummaryText()}`
+      });
+      form.narration.value = cleanNarration(text);
+      toast('ナレーション欄に入れました。▶で読み上げできます');
+    } catch (err) { toast(err.message, true); }
+    finally { loading(false); }
+  });
+
+  $('#speakNarrationBtn').addEventListener('click', () => speak(form.narration.value));
+  $('#stopSpeakBtn').addEventListener('click', stopSpeaking);
+
+  /* ============================================================
+   *  AIサポートチャット
+   * ============================================================ */
+  function renderChat() {
+    const log = $('#chatLog');
+    log.innerHTML = state.chat.map((m, i) => `
+      <div class="msg ${m.role === 'user' ? 'user' : 'ai'}">${esc(m.text)}
+      ${m.role === 'model' ? `<div class="speak"><button type="button" class="mini" data-speak="${i}">🔊 読み上げ</button></div>` : ''}</div>`).join('')
+      || '<p class="hint">👋 こんにちは！CD作りのこと、なんでも聞いてください。</p>';
+    log.scrollTop = log.scrollHeight;
+  }
+  $('#chatLog').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-speak]'); if (b) speak(state.chat[Number(b.dataset.speak)].text);
+  });
+  $('#chatForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (Voice.isActive()) Voice.stop();
+    const input = $('#chatInput'); const q = input.value.trim(); if (!q) return;
+    const history = state.chat.slice(-10);
+    state.chat.push({ role: 'user', text: q }); input.value = ''; renderChat();
+    const guideText = GUIDE.map((g, i) => `${i + 1}. ${g.title}: ${g.text}`).join('\n');
+    try {
+      const a = await askGemini({
+        task: 'chat', history, prompt: q,
+        system: '回答は読み上げにも使うため、記号や見出し記法（#,*）は使わず、普通の文章で答えてください。前置きの「はい、承知しました」は不要です。\n' +
+          'アプリの使い方:\n' + guideText
+      });
+      const clean = a.replace(/\*\*|^#+\s/gm, '');
+      state.chat.push({ role: 'model', text: clean }); renderChat();
+      if ($('#chatAutoSpeak').checked) speak(clean);
+    } catch (err) {
+      state.chat.push({ role: 'model', text: '⚠️ ' + err.message }); renderChat();
+    }
+  });
+
+  /* ============================================================
+   *  使い方ガイド（図解風ステップ）
+   * ============================================================ */
+  const GUIDE = [
+    { pic: '📝', title: '会員登録をする', flow: '新規会員登録 → 注意事項に✅ → 登録',
+      text: 'はじめに「新規会員登録」でお名前とメールアドレスを入れます。注意事項を読んで、四つのチェックをすべて入れると登録ボタンが押せるようになります。' },
+    { pic: '🔑', title: '仮パスワードでログイン', flow: '仮パスワード → ログイン → 新しいパスワード',
+      text: '画面とメールに仮パスワードが届きます。それでログインすると、新しいパスワードを決める画面になります。英字と数字を混ぜて八文字以上にしてください。目のマークを押すと、入力した文字を確認できます。' },
+    { pic: '💿', title: '新しいCDを作る', flow: '＋新しいCDを作る → タイトル → 曲目',
+      text: '左の「新しいCDを作る」を押して、タイトルと曲目を入れます。曲の順番は三角のボタンで入れ替えられます。合計時間が八十分を超えると赤字でお知らせします。' },
+    { pic: '🎤', title: '話して入力する', flow: '🎤を押す → ゆっくり話す → 停止',
+      text: 'マイクのボタンを押すと、話した言葉が文字になります。考えながら話して少し間があいても大丈夫です。話し終わったら停止を押してください。しばらく黙っていると自動で区切ります。' },
+    { pic: '📤', title: '音声・写真・映像を登録', flow: 'アップロード または Driveリンク',
+      text: '音声ファイルやジャケット写真、グーグルアーススタジオで作った映像をアップロードできます。大きなファイルは、グーグルドライブに入れてから共有リンクを貼り付けてください。' },
+    { pic: '✨', title: 'AIに手伝ってもらう', flow: '曲順提案 / レーベル文案 / ナレーション',
+      text: 'AIアシストのボタンで、曲順の提案、レーベルの文案、紹介ナレーションを作れます。ナレーションは再生ボタンで読み上げできます。' },
+    { pic: '👪', title: '家族・友人にだけ公開', flow: '検索 → 追加 → 限定公開にする',
+      text: '作ったCDは最初は非公開です。公開範囲の欄で家族や友人を検索して追加し、スイッチを限定公開にすると、その人たちだけが見られます。' },
+    { pic: '💬', title: 'LINEで知らせる', flow: 'LINEで送る → 相手を選んで送信',
+      text: '「LINEで送る」を押すと、案内文とリンクが入った状態でLINEが開きます。相手を選んで送るだけです。リンクをコピーして、メールで送ることもできます。' },
+    { pic: '⚖️', title: '大切なお約束', flow: '私的利用の範囲で',
+      text: 'ダビングは家族や自分で楽しむ範囲にとどめ、販売やインターネットへの公開はしないでください。トラブルは当事者どうしで解決していただき、利用は自己責任でお願いします。' }
+  ];
+
+  function renderGuides() {
+    $$('.guide-host').forEach(host => {
+      const node = $('#guideTemplate').content.cloneNode(true);
+      $('.steps', node).innerHTML = GUIDE.map((g, i) => `
+        <li>
+          <div class="pic" aria-hidden="true">${g.pic}</div>
+          <div>
+            <h4>${esc(g.title)}</h4>
+            <p>${esc(g.text)}</p>
+            <div class="flow">➡ ${esc(g.flow)}</div>
+            <button type="button" class="mini" data-guide-speak="${i}">🔊 この説明を聞く</button>
+          </div>
+        </li>`).join('');
+      host.innerHTML = ''; host.appendChild(node);
+    });
+  }
+  document.addEventListener('click', (e) => {
+    const one = e.target.closest('[data-guide-speak]');
+    if (one) { const g = GUIDE[Number(one.dataset.guideSpeak)]; speak(`${g.title}。${g.text}`); }
+    if (e.target.closest('.guide-speak-all')) speak(GUIDE.map((g, i) => `ステップ${i + 1}、${g.title}。${g.text}`).join('\n'));
+    if (e.target.closest('.guide-stop')) stopSpeaking();
+  });
+
+  /* ============================================================
+   *  モーダル（ガイド・設定）
+   * ============================================================ */
+  $$('dialog [data-close]').forEach(b => b.addEventListener('click', () => { b.closest('dialog').close(); }));
+  $('#helpBtn').addEventListener('click', () => $('#helpDialog').showModal());
+  $('#helpDialog').addEventListener('close', stopSpeaking);
+
+  const sForm = $('#settingsForm');
+  $('#settingsBtn').addEventListener('click', () => {
+    const s = settings();
+    sForm.key1.value = s.key1 || ''; sForm.key2.value = s.key2 || ''; sForm.key3.value = s.key3 || '';
+    sForm.route.value = s.route || '';
+    sForm.voice.value = s.voice || CFG.TTS_DEFAULT_VOICE;
+    sForm.ttsEngine.value = s.ttsEngine || 'gemini';
+    $('#settingsConn').innerHTML = isMock()
+      ? '🧪 <b>モック動作モード</b>（config.js の GAS_WEB_APP_URL が未設定）。データはこのブラウザ内だけに保存されます。'
+      : `🌐 本番接続：<code>${esc(CFG.GAS_WEB_APP_URL)}</code><br>現在のAI経路：${getRoute() === 'gas' ? 'GAS経由' : 'ブラウザ直接'}`;
+    $('#clearMockBtn').hidden = !isMock();
+    $('#settingsDialog').showModal();
+  });
+  $('#saveSettingsBtn').addEventListener('click', () => {
+    saveSettings({
+      key1: sForm.key1.value.trim(), key2: sForm.key2.value.trim(), key3: sForm.key3.value.trim(),
+      route: sForm.route.value, voice: sForm.voice.value, ttsEngine: sForm.ttsEngine.value
+    });
+    toast('設定を保存しました');
+  });
+  $('#testAiBtn').addEventListener('click', async () => {
+    saveSettings({ key1: sForm.key1.value.trim(), key2: sForm.key2.value.trim(), key3: sForm.key3.value.trim(), route: sForm.route.value });
+    loading(true, 'AIに接続しています…');
+    try {
+      const a = await askGemini({ prompt: '接続テストです。「接続OK」と一言だけ返してください。', task: 'chat' });
+      toast('✅ ' + a.slice(0, 40));
+    } catch (err) { toast(err.message, true); }
+    finally { loading(false); }
+  });
+  $('#clearMockBtn').addEventListener('click', () => {
+    if (!confirm('モックの会員・CDデータをすべて消去します。よろしいですか？')) return;
+    Mock.clear(); $('#settingsDialog').close(); forceLogout('モックデータを消去しました');
+  });
+
+  /* ============================================================
+   *  オープニング映像
+   * ============================================================ */
+  function renderOpening() {
+    if (!CFG.OPENING_VIDEO_URL) return;
+    $('#openingMedia').innerHTML = mediaEmbed(CFG.OPENING_VIDEO_URL, 'video');
+    $('#openingBox').hidden = false;
+  }
+
+  /* ============================================================
+   *  初期化
+   * ============================================================ */
+  function initSelectors() {
+    const s = settings();
+    $('#modelSelect').innerHTML = Object.entries(CFG.MODELS || {}).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('');
+    $('#thinkingSelect').innerHTML = Object.entries(CFG.THINKING_LEVELS || {}).map(([k, v]) => `<option value="${v.value}">${esc(v.label)}</option>`).join('');
+    $('#modelSelect').value = s.model || 'auto';
+    $('#thinkingSelect').value = s.thinking || 'medium';
+    $('#modelSelect').addEventListener('change', e => saveSettings({ model: e.target.value }));
+    $('#thinkingSelect').addEventListener('change', e => saveSettings({ thinking: e.target.value }));
+    sForm.voice.innerHTML = (CFG.TTS_VOICES || ['Kore']).map(v => `<option>${esc(v)}</option>`).join('');
+  }
+
+  async function init() {
+    const ver = CFG.APP_VERSION || 'v1.0.0';
+    document.title = CFG.APP_NAME || document.title;
+    $('#appTitle').textContent = CFG.APP_NAME || 'CDダビング工房';
+    $('#appVersion').textContent = ver;
+    $('#footerVersion').textContent = `${CFG.APP_NAME || 'CDダビング工房'} ${ver}${isMock() ? '（モック）' : ''}`;
+    $('#modeBadge').hidden = !isMock();
+    setKeyStatus(getLocalKeys().some(Boolean) ? '🔑 キー設定済み（待機中）' : (isMock() ? '🔑 キー未設定' : '🔑 GAS側キーを使用'), '');
+    initSelectors();
+    renderGuides();
+    renderChat();
+    bindMicButtons();
+    $('#micStopBtn').addEventListener('click', () => Voice.stop());
+    renderOpening();
+
+    if (state.token) {
+      try {
+        const r = await api('me');
+        state.user = r.user;
+        return afterLogin(r.mustChange);
+      } catch { /* トークン失効 */ }
+    }
+    showView('authView');
+    if (state.pendingOpenId) toast('共有されたCDを見るには、ログインしてください');
+  }
+
+  init();
+})();

@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CDダビング工房</title>
+  <meta name="description" content="CDのダビング依頼・データ管理・家族友人への限定共有ができるWebアプリ">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@500;700;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- ========== ヘッダー ========== -->
+  <header class="app-header">
+    <div class="brand">
+      <span class="disc" aria-hidden="true"></span>
+      <div>
+        <h1 id="appTitle">CDダビング工房</h1>
+        <small class="version" id="appVersion">v1.0.0</small>
+      </div>
+      <span id="modeBadge" class="badge badge-mock" hidden>モック動作中</span>
+    </div>
+    <div class="header-controls">
+      <label class="ctl">
+        <span>AIモード</span>
+        <select id="modelSelect" aria-label="AIモード"></select>
+      </label>
+      <label class="ctl">
+        <span>思考レベル</span>
+        <select id="thinkingSelect" aria-label="思考レベル"></select>
+      </label>
+      <span id="keyStatus" class="key-status" title="現在使用中のAPIキー">🔑 未使用</span>
+      <button class="icon-btn" id="helpBtn" title="使い方ガイド">❓<span>使い方</span></button>
+      <button class="icon-btn" id="settingsBtn" title="設定">⚙️<span>設定</span></button>
+      <div id="userBox" class="user-box" hidden>
+        <span id="userName"></span>
+        <button class="btn btn-ghost btn-sm" id="logoutBtn">ログアウト</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="app">
+    <!-- ========== オープニング映像（Earth Studio） ========== -->
+    <section id="openingBox" class="opening" hidden>
+      <div class="opening-media" id="openingMedia"></div>
+    </section>
+
+    <!-- ========== 認証画面 ========== -->
+    <section id="authView" class="view card narrow" hidden>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-auth-tab="login">ログイン</button>
+        <button class="tab" data-auth-tab="register">新規会員登録</button>
+        <button class="tab" data-auth-tab="forgot">パスワードを忘れた方</button>
+      </div>
+
+      <!-- ログイン -->
+      <form id="loginForm" class="auth-pane" data-pane="login">
+        <label>メールアドレス<input type="email" name="email" required autocomplete="email"></label>
+        <label>パスワード
+          <div class="pw-wrap"><input type="password" name="password" required autocomplete="current-password"><button type="button" class="pw-eye" aria-label="パスワード表示切替">👁️</button></div>
+        </label>
+        <button class="btn btn-primary btn-lg" type="submit">ログイン</button>
+      </form>
+
+      <!-- 新規登録 -->
+      <form id="registerForm" class="auth-pane" data-pane="register" hidden>
+        <label>お名前（ニックネーム可）<input type="text" name="name" required maxlength="40"></label>
+        <label>メールアドレス<input type="email" name="email" required autocomplete="email"></label>
+
+        <div class="notice">
+          <h3>⚠️ ご利用前に必ずお読みください</h3>
+          <label class="check"><input type="checkbox" name="copyright">
+            <span><b>著作権・原盤権を守ります。</b>私的利用の範囲を超えるコピー、販売、無断配布（ネット公開を含む）は行いません。</span></label>
+          <label class="check"><input type="checkbox" name="selfResponsibility">
+            <span>本サービスの利用はすべて<b>自己責任</b>であることに同意します。</span></label>
+          <label class="check"><input type="checkbox" name="disclaimer">
+            <span><b>免責事項：</b>運営者は本サービスの利用により生じたいかなる損害・不利益についても一切の責任を負わないことに同意します。</span></label>
+          <label class="check"><input type="checkbox" name="parties">
+            <span>利用者間・第三者との間でトラブルが生じた場合は、<b>当事者間で解決</b>することに同意します。</span></label>
+        </div>
+        <button class="btn btn-primary btn-lg" type="submit" id="registerBtn" disabled>同意して登録する</button>
+        <p class="hint">登録すると<b>仮パスワード</b>が画面に表示され、メールでも届きます。</p>
+      </form>
+
+      <!-- パスワード再発行 -->
+      <form id="forgotForm" class="auth-pane" data-pane="forgot" hidden>
+        <p class="hint">登録時のメールアドレスとお名前を入力してください。一致した場合、新しい仮パスワードをメールでお送りします。</p>
+        <label>メールアドレス<input type="email" name="email" required></label>
+        <label>お名前（登録時と同じもの）<input type="text" name="name" required></label>
+        <button class="btn btn-primary btn-lg" type="submit">仮パスワードを再発行</button>
+      </form>
+
+      <div id="tempPwBox" class="temp-pw" hidden>
+        <p>あなたの仮パスワード</p>
+        <code id="tempPwText"></code>
+        <button class="btn btn-ghost btn-sm" id="copyTempPw">コピー</button>
+        <p class="hint">このパスワードでログインすると、新しいパスワードの設定画面に進みます。</p>
+      </div>
+    </section>
+
+    <!-- ========== 初回パスワード変更 ========== -->
+    <section id="changePwView" class="view card narrow" hidden>
+      <h2>🔐 新しいパスワードを設定してください</h2>
+      <p class="hint">仮パスワードのままではご利用いただけません。英字と数字を含む8文字以上で設定してください。</p>
+      <form id="changePwForm">
+        <label>現在の（仮）パスワード
+          <div class="pw-wrap"><input type="password" name="oldPassword" required autocomplete="current-password"><button type="button" class="pw-eye">👁️</button></div>
+        </label>
+        <label>新しいパスワード
+          <div class="pw-wrap"><input type="password" name="newPassword" required minlength="8" autocomplete="new-password"><button type="button" class="pw-eye">👁️</button></div>
+        </label>
+        <label>新しいパスワード（確認）
+          <div class="pw-wrap"><input type="password" name="newPassword2" required minlength="8" autocomplete="new-password"><button type="button" class="pw-eye">👁️</button></div>
+        </label>
+        <button class="btn btn-primary btn-lg" type="submit">パスワードを変更してはじめる</button>
+      </form>
+    </section>
+
+    <!-- ========== メイン画面 ========== -->
+    <section id="mainView" class="view" hidden>
+      <nav class="main-tabs">
+        <button class="tab active" data-main-tab="projects">💿 ダビング依頼</button>
+        <button class="tab" data-main-tab="sharing">👪 公開管理一覧</button>
+        <button class="tab" data-main-tab="assistant">🤖 AIサポート</button>
+        <button class="tab" data-main-tab="guide">📖 使い方ガイド</button>
+      </nav>
+
+      <!-- ---- ダビング依頼 ---- -->
+      <div class="main-pane" data-main-pane="projects">
+        <div class="layout">
+          <aside class="sidebar card">
+            <button class="btn btn-primary btn-block" id="newProjectBtn">＋ 新しいCDを作る</button>
+            <h3>自分のCD</h3>
+            <ul id="myList" class="proj-list"></ul>
+            <h3>家族・友人から共有</h3>
+            <ul id="sharedList" class="proj-list"></ul>
+          </aside>
+
+          <div class="editor card" id="editor">
+            <div class="empty" id="editorEmpty">
+              <div class="disc big"></div>
+              <p>左の「＋ 新しいCDを作る」から始めましょう。</p>
+            </div>
+
+            <form id="projectForm" hidden>
+              <div class="editor-head">
+                <input type="text" name="title" class="title-input" placeholder="CDのタイトル（例：父の思い出ベスト）" maxlength="120">
+                <span id="visBadge" class="badge"></span>
+              </div>
+              <p class="owner-line" id="ownerLine"></p>
+
+              <div class="grid-3">
+                <label>アーティスト／作成者<input type="text" name="artist" maxlength="80"></label>
+                <label>ダビング枚数<input type="number" name="copies" min="1" max="999" value="1"></label>
+                <label>ステータス
+                  <select name="status">
+                    <option value="下書き">下書き</option>
+                    <option value="依頼中">依頼中</option>
+                    <option value="作業中">作業中</option>
+                    <option value="完成">完成</option>
+                    <option value="お渡し済み">お渡し済み</option>
+                  </select>
+                </label>
+              </div>
+
+              <!-- 曲目 -->
+              <fieldset>
+                <legend>🎵 曲目リスト</legend>
+                <div class="table-wrap">
+                  <table class="tracks">
+                    <thead><tr><th>No.</th><th>タイトル</th><th>アーティスト</th><th>時間</th><th></th></tr></thead>
+                    <tbody id="trackBody"></tbody>
+                  </table>
+                </div>
+                <div class="row">
+                  <button type="button" class="btn btn-ghost owner-only" id="addTrackBtn">＋ 曲を追加</button>
+                  <span class="total" id="totalTime">合計 0:00</span>
+                </div>
+              </fieldset>
+
+              <!-- レーベル面 -->
+              <fieldset>
+                <legend>🖌️ レーベル面デザインメモ</legend>
+                <div class="voice-field">
+                  <textarea name="labelMemo" rows="3" placeholder="例：青空の写真に白文字でタイトル、裾に日付"></textarea>
+                  <button type="button" class="mic-btn owner-only" data-mic="labelMemo" title="音声入力">🎤</button>
+                </div>
+              </fieldset>
+
+              <!-- ジャケット -->
+              <fieldset>
+                <legend>🖼️ ジャケット画像</legend>
+                <div class="media-row">
+                  <img id="jacketPreview" class="jacket" alt="ジャケット画像" hidden>
+                  <div class="media-actions owner-only">
+                    <input type="url" name="jacketUrl" placeholder="Google Driveの共有リンク or 画像URL">
+                    <label class="btn btn-ghost file-btn">📤 画像をDriveへアップロード<input type="file" accept="image/*" data-upload="jacket" hidden></label>
+                  </div>
+                </div>
+              </fieldset>
+
+              <!-- 音声ファイル -->
+              <fieldset>
+                <legend>🎧 音声ファイル（Google Drive）</legend>
+                <ul id="audioList" class="file-list"></ul>
+                <div class="media-actions owner-only">
+                  <div class="inline">
+                    <input type="text" id="audioLinkName" placeholder="表示名（例：1曲目 音源）">
+                    <input type="url" id="audioLinkUrl" placeholder="Driveの共有リンク">
+                    <button type="button" class="btn btn-ghost" id="addAudioLinkBtn">リンクを登録</button>
+                  </div>
+                  <label class="btn btn-ghost file-btn">📤 音声をDriveへアップロード<input type="file" accept="audio/*" data-upload="audio" hidden></label>
+                </div>
+              </fieldset>
+
+              <!-- Earth Studio -->
+              <fieldset>
+                <legend>🌏 特典映像・思い出ムービー（Google Earth Studio）</legend>
+                <p class="hint">Earth Studioで書き出したMP4（Driveにアップ）や、YouTubeリンクを登録するとここで再生できます。</p>
+                <div id="videoList" class="video-grid"></div>
+                <div class="media-actions owner-only">
+                  <div class="inline">
+                    <input type="text" id="videoTitle" placeholder="タイトル（例：ふるさとへズームイン）">
+                    <input type="url" id="videoUrl" placeholder="Drive共有リンク / YouTube / mp4 URL">
+                    <button type="button" class="btn btn-ghost" id="addVideoBtn">映像を登録</button>
+                  </div>
+                  <label class="btn btn-ghost file-btn">📤 動画をDriveへアップロード<input type="file" accept="video/*" data-upload="video" hidden></label>
+                </div>
+              </fieldset>
+
+              <!-- メモ -->
+              <fieldset>
+                <legend>📝 依頼メモ・メッセージ</legend>
+                <div class="voice-field">
+                  <textarea name="notes" rows="4" placeholder="ダビングする方へのお願い、思い出のエピソードなど"></textarea>
+                  <button type="button" class="mic-btn owner-only" data-mic="notes" title="音声入力">🎤</button>
+                </div>
+              </fieldset>
+
+              <!-- AI -->
+              <fieldset class="ai-box owner-only">
+                <legend>✨ AIアシスト</legend>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-accent" id="aiOrderBtn">🎼 曲順・構成を提案</button>
+                  <button type="button" class="btn btn-accent" id="aiLabelBtn">🖌️ レーベル文案を作成</button>
+                  <button type="button" class="btn btn-accent" id="aiNarrationBtn">🎙️ 紹介ナレーションを作成</button>
+                </div>
+                <div id="aiResult" class="ai-result" hidden></div>
+              </fieldset>
+
+              <fieldset>
+                <legend>🔊 ナレーション</legend>
+                <div class="voice-field">
+                  <textarea name="narration" rows="3" placeholder="CDの紹介文（AIで作成、または自分で入力）"></textarea>
+                  <button type="button" class="mic-btn owner-only" data-mic="narration" title="音声入力">🎤</button>
+                </div>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-ghost" id="speakNarrationBtn">▶ 読み上げる（Gemini TTS）</button>
+                  <button type="button" class="btn btn-ghost" id="stopSpeakBtn">■ 停止</button>
+                </div>
+              </fieldset>
+
+              <!-- 公開設定 -->
+              <fieldset class="share-box owner-only">
+                <legend>👪 公開範囲（家族・友人向け限定公開）</legend>
+                <div class="vis-toggle">
+                  <span>現在：</span>
+                  <button type="button" class="switch" id="visSwitch" role="switch" aria-checked="false"><span></span></button>
+                  <b id="visLabel">非公開</b>
+                </div>
+                <div class="inline">
+                  <input type="text" id="memberQuery" placeholder="会員ID・メールアドレス・お名前で検索">
+                  <button type="button" class="btn btn-ghost" id="memberSearchBtn">🔍 検索</button>
+                </div>
+                <ul id="memberResults" class="member-results"></ul>
+                <table class="members">
+                  <thead><tr><th>公開先メンバー</th><th>メール</th><th>追加日</th><th></th></tr></thead>
+                  <tbody id="memberBody"></tbody>
+                </table>
+                <div class="btn-row share-actions">
+                  <button type="button" class="btn btn-line" id="lineShareBtn">💬 LINEで送る</button>
+                  <button type="button" class="btn btn-ghost" id="copyLinkBtn">🔗 共有リンクをコピー</button>
+                </div>
+                <p class="hint">共有リンクを開いた人は、ログインして<b>公開先に指定された会員</b>の場合のみ閲覧できます。</p>
+              </fieldset>
+
+              <div class="save-bar owner-only">
+                <button type="button" class="btn btn-danger" id="deleteBtn">🗑 削除</button>
+                <button type="submit" class="btn btn-primary btn-lg">💾 保存する</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <!-- ---- 公開管理一覧 ---- -->
+      <div class="main-pane card" data-main-pane="sharing" hidden>
+        <h2>👪 公開管理一覧</h2>
+        <p class="hint">自分のCDを、誰に公開しているかを一覧で確認・切り替えできます。</p>
+        <div class="table-wrap">
+          <table class="sharing-table">
+            <thead><tr><th>CDタイトル</th><th>公開状態</th><th>公開先</th><th>更新日</th><th>操作</th></tr></thead>
+            <tbody id="sharingBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- ---- AIサポート ---- -->
+      <div class="main-pane card" data-main-pane="assistant" hidden>
+        <h2>🤖 AIサポート</h2>
+        <p class="hint">使い方の質問、曲目の整理、CD作りの相談などをどうぞ。🎤で話しかけることもできます。</p>
+        <div id="chatLog" class="chat-log"></div>
+        <form id="chatForm" class="chat-form">
+          <div class="voice-field">
+            <textarea id="chatInput" rows="2" placeholder="例：母の誕生日用に昭和歌謡のCDを作りたい。曲順のコツは？"></textarea>
+            <button type="button" class="mic-btn" data-mic-el="chatInput" title="音声入力">🎤</button>
+          </div>
+          <div class="btn-row">
+            <label class="check small"><input type="checkbox" id="chatAutoSpeak"> 回答を自動で読み上げ</label>
+            <button class="btn btn-primary" type="submit">送信</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- ---- 使い方ガイド（タブ） ---- -->
+      <div class="main-pane card" data-main-pane="guide" hidden>
+        <div class="guide-host"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <span id="footerVersion">CDダビング工房 v1.0.0</span>
+    <span>私的利用の範囲でご利用ください。著作権・原盤権を守りましょう。</span>
+  </footer>
+
+  <!-- ========== 使い方ガイド（モーダル） ========== -->
+  <dialog id="helpDialog" class="modal">
+    <div class="modal-head">
+      <h2>📖 使い方ガイド</h2>
+      <button class="icon-btn" data-close>✕</button>
+    </div>
+    <div class="guide-host"></div>
+  </dialog>
+
+  <template id="guideTemplate">
+    <div class="guide">
+      <div class="btn-row">
+        <button type="button" class="btn btn-accent guide-speak-all">🔊 全部を読み上げる</button>
+        <button type="button" class="btn btn-ghost guide-stop">■ 停止</button>
+      </div>
+      <ol class="steps"></ol>
+    </div>
+  </template>
+
+  <!-- ========== 設定モーダル ========== -->
+  <dialog id="settingsDialog" class="modal">
+    <div class="modal-head">
+      <h2>⚙️ 設定</h2>
+      <button class="icon-btn" data-close>✕</button>
+    </div>
+    <form id="settingsForm" method="dialog">
+      <h3>Gemini APIキー（優先順位順）</h3>
+      <p class="hint">キーはこの端末のブラウザにのみ保存されます。上限(429)やエラー時は 第1 → 第2 → 第3 の順に自動で切り替わります。<br>GAS側（スクリプトプロパティ）にキーを置く運用なら、ここは空でもOKです。</p>
+      <label>第1優先 GEMINI_API_KEY_1<div class="pw-wrap"><input type="password" name="key1" autocomplete="off"><button type="button" class="pw-eye">👁️</button></div></label>
+      <label>第2優先 GEMINI_API_KEY_2<div class="pw-wrap"><input type="password" name="key2" autocomplete="off"><button type="button" class="pw-eye">👁️</button></div></label>
+      <label>第3優先 GEMINI_API_KEY_3<div class="pw-wrap"><input type="password" name="key3" autocomplete="off"><button type="button" class="pw-eye">👁️</button></div></label>
+      <label>AI呼び出し経路
+        <select name="route">
+          <option value="">config.jsの設定に従う</option>
+          <option value="auto">自動</option>
+          <option value="gas">GAS経由（推奨）</option>
+          <option value="direct">ブラウザから直接</option>
+        </select>
+      </label>
+      <h3>読み上げ</h3>
+      <div class="grid-2">
+        <label>声の種類<select name="voice"></select></label>
+        <label>読み上げ方式
+          <select name="ttsEngine">
+            <option value="gemini">Gemini TTS（自然な声）</option>
+            <option value="browser">ブラウザ標準（無料・オフライン）</option>
+          </select>
+        </label>
+      </div>
+      <h3>接続先</h3>
+      <p class="hint" id="settingsConn"></p>
+      <div class="btn-row">
+        <button type="button" class="btn btn-ghost" id="testAiBtn">AI接続テスト</button>
+        <button type="button" class="btn btn-danger btn-sm" id="clearMockBtn">モックデータを消去</button>
+        <button class="btn btn-primary" id="saveSettingsBtn" value="save">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ========== 音声入力インジケータ ========== -->
+  <div id="micIndicator" class="mic-indicator" hidden>
+    <span class="dot"></span>
+    <span id="micText">聞き取り中…（考えながら話してOK。終わったら停止を押してください）</span>
+    <button class="btn btn-sm btn-danger" id="micStopBtn">停止</button>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="loading" class="loading" hidden><div class="spinner"></div><p id="loadingText">処理中…</p></div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
