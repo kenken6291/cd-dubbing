@@ -16,7 +16,7 @@
       <span class="disc" aria-hidden="true"></span>
       <div>
         <h1 id="appTitle">CDダビング工房</h1>
-        <small class="version" id="appVersion">v1.0.0</small>
+        <small class="version" id="appVersion">v1.1.0</small>
       </div>
       <span id="modeBadge" class="badge badge-mock" hidden>モック動作中</span>
     </div>
@@ -120,6 +120,7 @@
     <section id="mainView" class="view" hidden>
       <nav class="main-tabs">
         <button class="tab active" data-main-tab="projects">💿 ダビング依頼</button>
+        <button class="tab" data-main-tab="cdcopy">📀 CD取り込み・コピー</button>
         <button class="tab" data-main-tab="sharing">👪 公開管理一覧</button>
         <button class="tab" data-main-tab="assistant">🤖 AIサポート</button>
         <button class="tab" data-main-tab="guide">📖 使い方ガイド</button>
@@ -293,6 +294,110 @@
         </div>
       </div>
 
+      <!-- ---- CD取り込み・コピー ---- -->
+      <div class="main-pane card" data-main-pane="cdcopy" hidden>
+        <h2>📀 CDから取り込み・CDのコピーを作る</h2>
+        <p class="target-line">対象のCD：<b id="cdTargetName"></b></p>
+
+        <div class="notice">
+          <label class="check"><input type="checkbox" id="cdAgree">
+            <span>自分（または家族）が持っているCDを、<b>私的利用の範囲</b>で複製します。<b>コピーガード付きCD</b>の複製や、複製したCDの販売・配布・ネット公開は行いません。</span></label>
+        </div>
+
+        <!-- STEP 1 -->
+        <fieldset class="cd-step">
+          <legend>① CDの曲を読み込む</legend>
+          <details class="os-help">
+            <summary>🪟 Windowsの場合（まずCDを取り込みます）</summary>
+            <ol>
+              <li>CDをドライブに入れ、<b>Windows Media Player</b>（または「メディア プレーヤー」）を開く</li>
+              <li>「取り込みの設定 → 形式」を <b>WAV（ロスなし）</b> にして「CDの取り込み」</li>
+              <li>取り込まれたフォルダ（通常「ミュージック」内）を、下の「📂 フォルダを選ぶ」で選択</li>
+            </ol>
+            <p class="hint">※ CDドライブ内の「Track01.cda」はショートカットなので、ブラウザでは読めません。</p>
+          </details>
+          <details class="os-help">
+            <summary>🍎 Macの場合（CDをそのまま選べます）</summary>
+            <ol>
+              <li>CDを入れるとデスクトップにCDのアイコンが出ます（中身は「1 Audio Track.aiff」など）</li>
+              <li>下の「📂 フォルダを選ぶ」で、そのCDを選択するだけで読み込めます</li>
+            </ol>
+          </details>
+          <div class="btn-row">
+            <label class="btn btn-primary file-btn">📂 フォルダを選ぶ（CD・取り込み先）<input type="file" id="cdFolderInput" webkitdirectory directory multiple hidden></label>
+            <label class="btn btn-ghost file-btn">🎵 音声ファイルを選ぶ<input type="file" id="cdFileInput" accept="audio/*,.wav,.aif,.aiff,.flac,.m4a,.mp3,.cda" multiple hidden></label>
+            <button type="button" class="btn btn-ghost" id="cdFromDriveBtn">☁️ このCDのDrive音源を読み込む</button>
+            <button type="button" class="btn btn-danger btn-sm" id="cdClearBtn">クリア</button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="cd-tracks">
+              <thead><tr><th>使う</th><th>No.</th><th>曲名</th><th>元ファイル</th><th>長さ</th><th>状態</th><th></th></tr></thead>
+              <tbody id="cdTrackBody"></tbody>
+            </table>
+          </div>
+          <div class="cd-meter"><div class="bar" id="cdMeterBar"></div></div>
+          <p class="total" id="cdTotal">合計 0:00 / 80:00</p>
+        </fieldset>
+
+        <!-- STEP 2 -->
+        <fieldset class="cd-step">
+          <legend>② アプリに保存する（家族と共有）</legend>
+          <div class="btn-row">
+            <button type="button" class="btn btn-accent" id="cdApplyTracksBtn">📝 曲目リストに反映</button>
+            <label class="ctl-inline">音質
+              <select id="cdMp3Rate">
+                <option value="128">標準（128kbps）</option>
+                <option value="192" selected>高音質（192kbps）</option>
+                <option value="256">最高（256kbps）</option>
+              </select>
+            </label>
+            <button type="button" class="btn btn-accent" id="cdUploadBtn">☁️ MP3にしてDriveへ保存</button>
+          </div>
+          <p class="hint">Driveに保存した音源は、公開先の家族・友人がこの画面で読み込んで、自分でCDを作ることもできます。</p>
+        </fieldset>
+
+        <!-- STEP 3 -->
+        <fieldset class="cd-step">
+          <legend>③ 空のCD-Rに書き込む（コピーを作る）</legend>
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary" id="cdMakeWavBtn">💾 書き込み用データ（WAV）を作る</button>
+          </div>
+          <p class="hint">CD規格（44.1kHz・16bit・ステレオ）のWAVに変換し、「01 曲名.wav」の順で保存します。保存先フォルダを選べるブラウザ（Chrome / Edge）では、フォルダにまとめて保存されます。</p>
+
+          <div class="helper-grid">
+            <div class="helper-card">
+              <h4>🪟 Windows用 書き込みツール</h4>
+              <div class="btn-row">
+                <a class="btn btn-ghost btn-sm" href="tools/cd-burn.bat" download>cd-burn.bat</a>
+                <a class="btn btn-ghost btn-sm" href="tools/cd-burn.ps1" download>cd-burn.ps1</a>
+              </div>
+              <ol>
+                <li>2つのファイルを<b>同じフォルダ</b>に保存</li>
+                <li>空のCD-Rを入れて <b>cd-burn.bat</b> をダブルクリック</li>
+                <li>WAVのフォルダと枚数を選ぶ → 自動で書き込み・取り出し</li>
+              </ol>
+            </div>
+            <div class="helper-card">
+              <h4>🍎 Mac用 コピーツール</h4>
+              <div class="btn-row">
+                <a class="btn btn-ghost btn-sm" href="tools/cd-burn.command" download>cd-burn.command</a>
+              </div>
+              <ol>
+                <li>ターミナルで <code>bash ~/Downloads/cd-burn.command</code></li>
+                <li>「1：CDからCDへ直接コピー」または「2：WAVフォルダから書き込み」を選ぶ</li>
+                <li>画面の案内どおりにCDを入れ替える</li>
+              </ol>
+            </div>
+          </div>
+        </fieldset>
+
+        <div id="cdProgressBox" class="cd-progress" hidden>
+          <progress id="cdProgress" max="100" value="0"></progress>
+          <span id="cdProgressText"></span>
+        </div>
+      </div>
+
       <!-- ---- 公開管理一覧 ---- -->
       <div class="main-pane card" data-main-pane="sharing" hidden>
         <h2>👪 公開管理一覧</h2>
@@ -330,7 +435,7 @@
   </main>
 
   <footer class="app-footer">
-    <span id="footerVersion">CDダビング工房 v1.0.0</span>
+    <span id="footerVersion">CDダビング工房 v1.1.0</span>
     <span>私的利用の範囲でご利用ください。著作権・原盤権を守りましょう。</span>
   </footer>
 

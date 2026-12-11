@@ -1,7 +1,7 @@
 /**
  * ============================================================
  *  CDダビング工房 — Google Apps Script バックエンド (Code.gs)
- *  Version: 1.0.0
+ *  Version: 1.1.0
  * ------------------------------------------------------------
  *  ・スプレッドシートをDB代わりに使用（初回アクセスでシート自動作成）
  *  ・Google Driveへ音声/ジャケット/Earth Studio動画を保存
@@ -20,7 +20,7 @@
  * ============================================================
  */
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const SESSION_HOURS = 24 * 7;          // ログイン保持期間
 const MAX_LOGIN_FAIL = 5;              // ロックまでの失敗回数
 const LOCK_MINUTES = 15;               // ロック時間
@@ -287,6 +287,28 @@ const ACTIONS = {
     }
     log_(me.id, 'uploadFile', r.projectId + ':' + file.getId());
     return { file: { fileId: file.getId(), name: file.getName(), mimeType: blob.getContentType(), url: file.getUrl(), kind } };
+  },
+
+  /* ---------- Drive音源の読み出し（CD作成用） ----------
+   * 閲覧権限のあるCDに「登録されている音源」だけを返す（任意ファイルの読み出しは不可） */
+  getFileData: (r) => {
+    const me = auth_(r);
+    const row = findRow_('Projects', 'id', r.projectId);
+    if (!row) throw new Error('データが見つかりません');
+    if (!canView_(row.obj, me.id)) throw new Error('このCDを閲覧する権限がありません');
+    let d = {};
+    try { d = JSON.parse(row.obj.data || '{}'); } catch (e) {}
+    const fid = String(r.fileId || '');
+    if (!/^[\w-]{10,}$/.test(fid)) throw new Error('ファイルIDが不正です');
+    const listed = (d.audioFiles || []).some(a => a.fileId === fid || String(a.url || '').indexOf(fid) >= 0);
+    if (!listed) throw new Error('このCDに登録された音源ではありません');
+    let file;
+    try { file = DriveApp.getFileById(fid); }
+    catch (e) { throw new Error('Driveのファイルを開けません（共有設定を確認してください）'); }
+    if (file.getSize() > 30 * 1024 * 1024) throw new Error('ファイルが大きすぎます（30MBまで）。MP3で登録してください');
+    const blob = file.getBlob();
+    log_(me.id, 'getFileData', r.projectId + ':' + fid);
+    return { name: file.getName(), mimeType: blob.getContentType(), base64: Utilities.base64Encode(blob.getBytes()) };
   },
 
   /* ---------- Gemini プロキシ（キー自動フォールバック） ---------- */

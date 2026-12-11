@@ -1,5 +1,5 @@
 /* ============================================================
- *  CDダビング工房 — app.js (v1.0.0)
+ *  CDダビング工房 — app.js (v1.1.0)
  *  ・GAS URL未設定時はブラウザ内「モック動作モード」で全機能を試せます
  *  ・GAS URL設定時はそのまま本番稼働（Code.gsと同じAPI仕様）
  * ============================================================ */
@@ -729,6 +729,7 @@
     $$('[data-main-tab]').forEach(t => t.classList.toggle('active', t.dataset.mainTab === name));
     $$('[data-main-pane]').forEach(p => { p.hidden = p.dataset.mainPane !== name; });
     if (name === 'sharing') renderSharingTable();
+    if (name === 'cdcopy') CD.refreshTarget();
   }
   $$('[data-main-tab]').forEach(t => t.addEventListener('click', () => setMainTab(t.dataset.mainTab)));
 
@@ -1271,6 +1272,8 @@
       text: 'マイクのボタンを押すと、話した言葉が文字になります。考えながら話して少し間があいても大丈夫です。話し終わったら停止を押してください。しばらく黙っていると自動で区切ります。' },
     { pic: '📤', title: '音声・写真・映像を登録', flow: 'アップロード または Driveリンク',
       text: '音声ファイルやジャケット写真、グーグルアーススタジオで作った映像をアップロードできます。大きなファイルは、グーグルドライブに入れてから共有リンクを貼り付けてください。' },
+    { pic: '📀', title: 'CDから取り込んでコピーを作る', flow: 'CD取り込み・コピー → フォルダを選ぶ → WAVを作る → 書き込みツール',
+      text: '「CD取り込み・コピー」の画面で、CDの曲を読み込みます。マックはCDをそのまま選べます。ウィンドウズは、ウィンドウズメディアプレーヤーでWAV形式に取り込んでから、そのフォルダを選びます。書き込み用データを作ったら、書き込みツールを使って空のCDアールに書き込みます。' },
     { pic: '✨', title: 'AIに手伝ってもらう', flow: '曲順提案 / レーベル文案 / ナレーション',
       text: 'AIアシストのボタンで、曲順の提案、レーベルの文案、紹介ナレーションを作れます。ナレーションは再生ボタンで読み上げできます。' },
     { pic: '👪', title: '家族・友人にだけ公開', flow: '検索 → 追加 → 限定公開にする',
@@ -1344,6 +1347,467 @@
     if (!confirm('モックの会員・CDデータをすべて消去します。よろしいですか？')) return;
     Mock.clear(); $('#settingsDialog').close(); forceLogout('モックデータを消去しました');
   });
+
+  /* ============================================================
+   *  CD取り込み・コピー
+   *   ・Mac: CD内のAIFFを直接読み込み / Windows: WMPで取り込んだWAV等を読み込み
+   *   ・曲目反映 / MP3化してDrive保存 / CD規格WAV(44.1kHz/16bit/2ch)書き出し
+   *   ・実際の書き込みは tools/ のヘルパー（Windows: IMAPI2, Mac: drutil）
+   * ============================================================ */
+  const CD = (() => {
+    const AUDIO_EXT = /\.(wav|wave|aif|aiff|aifc|flac|mp3|m4a|aac|ogg|oga|opus|webm)$/i;
+    const CD_MAX_SEC = 80 * 60;
+    let items = [];   // {id, name, title, include, duration, status, file?, buffer?(ArrayBuffer), fileId?, url?}
+    let folderName = '';
+    let busy = false;
+
+    const fmtSec = (s) => { s = Math.round(s || 0); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+    const safeName = (s) => String(s || '').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const natural = (a, b) => a.localeCompare(b, 'ja', { numeric: true, sensitivity: 'base' });
+
+    function guessTitle(fileName) {
+      let t = fileName.replace(/\.[^.]+$/, '');
+      if (/^(\d+\s*)?audio\s*track(\s*\d+)?$/i.test(t) || /^track\s*\d+$/i.test(t) || /^トラック\s*\d+$/.test(t)) return '';
+      t = t.replace(/^\s*(disc\s*\d+[-_ ]*)?\d{1,3}\s*[-_.)\]]?\s*/i, '');
+      return t.trim();
+    }
+
+    function progress(on, pct = 0, text = '') {
+      $('#cdProgressBox').hidden = !on;
+      $('#cdProgress').value = pct;
+      $('#cdProgressText').textContent = text;
+    }
+    const tick = () => new Promise(r => setTimeout(r, 0));
+
+    function needAgree() {
+      if (!$('#cdAgree').checked) { toast('先に「私的利用の範囲で複製します」にチェックしてください', true); return false; }
+      return true;
+    }
+
+    function refreshTarget() {
+      const p = state.current;
+      $('#cdTargetName').textContent = p
+        ? `💿 ${p.title || '（無題・未保存）'}${p.isOwner ? '' : `（${p.ownerName}さんから共有）`}`
+        : '（未選択）— 「ダビング依頼」タブでCDを開くか、取り込み後に自動で新規作成されます';
+    }
+
+    /* ---------- ヘッダーから長さを取得（全体を読み込まない） ---------- */
+    async function headerDuration(file) {
+      const head = await file.slice(0, 131072).arrayBuffer();
+      const v = new DataView(head);
+      const id = (o) => o + 4 <= v.byteLength ? String.fromCharCode(v.getUint8(o), v.getUint8(o + 1), v.getUint8(o + 2), v.getUint8(o + 3)) : '';
+      try {
+        if (id(0) === 'RIFF' && id(8) === 'WAVE') {
+          let p = 12, byteRate = 0;
+          while (p + 8 <= v.byteLength) {
+            const cid = id(p); const len = v.getUint32(p + 4, true);
+            if (cid === 'fmt ') byteRate = v.getUint32(p + 16, true);
+            if (cid === 'data') return byteRate ? Math.min(len, file.size - p - 8) / byteRate : 0;
+            p += 8 + len + (len % 2);
+          }
+        }
+        if (id(0) === 'FORM' && (id(8) === 'AIFF' || id(8) === 'AIFC')) {
+          let p = 12;
+          while (p + 8 <= v.byteLength) {
+            const cid = id(p); const len = v.getUint32(p + 4);
+            if (cid === 'COMM') return v.getUint32(p + 10) / ext80(v, p + 16);
+            p += 8 + len + (len % 2);
+          }
+        }
+      } catch {}
+      return null;
+    }
+    function mediaDuration(blob) {
+      return new Promise((resolve) => {
+        const a = new Audio(); const u = URL.createObjectURL(blob);
+        const done = (d) => { URL.revokeObjectURL(u); resolve(isFinite(d) ? d : 0); };
+        a.preload = 'metadata';
+        a.onloadedmetadata = () => done(a.duration);
+        a.onerror = () => done(0);
+        setTimeout(() => done(0), 15000);
+        a.src = u;
+      });
+    }
+
+    /* ---------- AIFF（Mac の音楽CD）パーサ ---------- */
+    function ext80(v, o) {
+      const exp = v.getUint16(o) & 0x7fff;
+      const hi = v.getUint32(o + 2), lo = v.getUint32(o + 6);
+      if (exp === 0 && hi === 0 && lo === 0) return 0;
+      return (hi * 4294967296 + lo) * Math.pow(2, exp - 16383 - 63);
+    }
+    function parseAIFF(buf) {
+      const v = new DataView(buf);
+      const id = (o) => String.fromCharCode(v.getUint8(o), v.getUint8(o + 1), v.getUint8(o + 2), v.getUint8(o + 3));
+      if (id(0) !== 'FORM') return null;
+      const form = id(8);
+      if (form !== 'AIFF' && form !== 'AIFC') return null;
+      let p = 12, ch = 0, frames = 0, bits = 16, rate = 44100, dataOff = -1, little = false;
+      while (p + 8 <= v.byteLength) {
+        const cid = id(p); const len = v.getUint32(p + 4); const b = p + 8;
+        if (cid === 'COMM') {
+          ch = v.getUint16(b); frames = v.getUint32(b + 2); bits = v.getUint16(b + 6); rate = ext80(v, b + 8);
+          if (form === 'AIFC') {
+            const comp = id(b + 18);
+            if (comp === 'sowt') little = true;
+            else if (comp !== 'NONE') throw new Error('圧縮形式のAIFFは読み込めません');
+          }
+        } else if (cid === 'SSND') {
+          dataOff = b + 8 + v.getUint32(b);
+        }
+        p = b + len + (len % 2);
+      }
+      if (!ch || dataOff < 0) throw new Error('AIFFの形式を読み取れませんでした');
+      const bps = bits / 8;
+      frames = Math.min(frames, Math.floor((v.byteLength - dataOff) / (bps * ch)));
+      const chans = Array.from({ length: ch }, () => new Float32Array(frames));
+      let o = dataOff;
+      for (let i = 0; i < frames; i++) {
+        for (let c = 0; c < ch; c++) {
+          let s;
+          if (bits === 16) s = v.getInt16(o, little) / 32768;
+          else if (bits === 24) {
+            const b0 = v.getUint8(o), b1 = v.getUint8(o + 1), b2 = v.getUint8(o + 2);
+            let x = little ? (b2 << 16) | (b1 << 8) | b0 : (b0 << 16) | (b1 << 8) | b2;
+            if (x & 0x800000) x -= 0x1000000;
+            s = x / 8388608;
+          } else if (bits === 8) s = v.getInt8(o) / 128;
+          else if (bits === 32) s = v.getInt32(o, little) / 2147483648;
+          else throw new Error(bits + 'bitのAIFFは未対応です');
+          chans[c][i] = s; o += bps;
+        }
+      }
+      return { sampleRate: rate, channels: chans, length: frames };
+    }
+
+    /* ---------- デコード → CD規格（44.1kHz / ステレオ） ---------- */
+    async function getArrayBuffer(item) {
+      if (item.buffer) return item.buffer;
+      if (item.file) return item.file.arrayBuffer();
+      throw new Error('音声データがありません');
+    }
+    async function toCdPcm(item) {
+      const ab = await getArrayBuffer(item);
+      const aiff = parseAIFF(ab);
+      let buffer;
+      if (aiff) {
+        if (Math.round(aiff.sampleRate) === 44100 && aiff.channels.length === 2) return [aiff.channels[0], aiff.channels[1]];
+        if (aiff.channels.length === 1 && Math.round(aiff.sampleRate) === 44100) return [aiff.channels[0], aiff.channels[0]];
+        buffer = new AudioBuffer({ length: aiff.length, numberOfChannels: aiff.channels.length, sampleRate: aiff.sampleRate });
+        aiff.channels.forEach((d, i) => buffer.copyToChannel(d, i));
+      } else {
+        const dec = new OfflineAudioContext(2, 1, 44100); // 44.1kHzでデコード（自動リサンプリング）
+        buffer = await dec.decodeAudioData(ab.slice(0));
+        if (buffer.sampleRate === 44100) {
+          if (buffer.numberOfChannels === 1) { const d = buffer.getChannelData(0); return [d, d]; }
+          if (buffer.numberOfChannels === 2) return [buffer.getChannelData(0), buffer.getChannelData(1)];
+        }
+      }
+      const len = Math.ceil(buffer.duration * 44100);
+      const off = new OfflineAudioContext(2, len, 44100);
+      const src = off.createBufferSource(); src.buffer = buffer; src.connect(off.destination); src.start();
+      const r = await off.startRendering();
+      return [r.getChannelData(0), r.getChannelData(1)];
+    }
+
+    function toInt16(f32) {
+      const out = new Int16Array(f32.length);
+      for (let i = 0; i < f32.length; i++) {
+        const s = f32[i] < -1 ? -1 : f32[i] > 1 ? 1 : f32[i];
+        out[i] = s < 0 ? s * 32768 : s * 32767;
+      }
+      return out;
+    }
+
+    function encodeWav(L, R) {
+      const n = L.length;
+      const buf = new ArrayBuffer(44 + n * 4);
+      const v = new DataView(buf);
+      const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+      w(0, 'RIFF'); v.setUint32(4, 36 + n * 4, true); w(8, 'WAVE'); w(12, 'fmt ');
+      v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
+      v.setUint32(24, 44100, true); v.setUint32(28, 44100 * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true);
+      w(36, 'data'); v.setUint32(40, n * 4, true);
+      const pcm = new Int16Array(buf, 44, n * 2);
+      for (let i = 0, j = 0; i < n; i++, j += 2) {
+        const l = L[i] < -1 ? -1 : L[i] > 1 ? 1 : L[i];
+        const r = R[i] < -1 ? -1 : R[i] > 1 ? 1 : R[i];
+        pcm[j] = l < 0 ? l * 32768 : l * 32767;
+        pcm[j + 1] = r < 0 ? r * 32768 : r * 32767;
+      }
+      return new Blob([buf], { type: 'audio/wav' });
+    }
+
+    let lamePromise = null;
+    function loadLame() {
+      if (window.lamejs) return Promise.resolve();
+      if (!lamePromise) {
+        lamePromise = new Promise((resolve, reject) => {
+          const s = document.createElement('script');
+          s.src = 'https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js';
+          s.onload = () => resolve(); s.onerror = () => { lamePromise = null; reject(new Error('MP3変換ライブラリを読み込めませんでした')); };
+          document.head.appendChild(s);
+        });
+      }
+      return lamePromise;
+    }
+    async function encodeMp3(L, R, kbps, onPct) {
+      await loadLame();
+      const enc = new lamejs.Mp3Encoder(2, 44100, kbps);
+      const l16 = toInt16(L), r16 = toInt16(R);
+      const chunks = []; const step = 1152;
+      for (let i = 0; i < l16.length; i += step) {
+        const mp3 = enc.encodeBuffer(l16.subarray(i, i + step), r16.subarray(i, i + step));
+        if (mp3.length) chunks.push(new Uint8Array(mp3));
+        if ((i / step) % 400 === 0) { onPct && onPct(i / l16.length); await tick(); }
+      }
+      const end = enc.flush(); if (end.length) chunks.push(new Uint8Array(end));
+      return new Blob(chunks, { type: 'audio/mpeg' });
+    }
+
+    function blobToBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result).split(',')[1]);
+        fr.onerror = reject; fr.readAsDataURL(blob);
+      });
+    }
+    function base64ToBuffer(b64) {
+      const bin = atob(b64); const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return u8.buffer;
+    }
+
+    /* ---------- 一覧表示 ---------- */
+    function render() {
+      const body = $('#cdTrackBody');
+      let no = 0;
+      body.innerHTML = items.map((it, i) => {
+        if (it.include) no++;
+        return `<tr class="${it.include ? '' : 'off'}">
+          <td><input type="checkbox" data-cd-inc="${i}" ${it.include ? 'checked' : ''}></td>
+          <td><b>${it.include ? no : '-'}</b></td>
+          <td><input type="text" data-cd-title="${i}" value="${esc(it.title)}" placeholder="トラック${i + 1}"></td>
+          <td class="fname" title="${esc(it.name)}">${esc(it.name)}</td>
+          <td>${it.duration == null ? '…' : fmtSec(it.duration)}</td>
+          <td class="${it.statusCls || ''}">${esc(it.status || '')}</td>
+          <td style="white-space:nowrap">
+            <button type="button" class="mini" data-cd-act="up" data-i="${i}">▲</button>
+            <button type="button" class="mini" data-cd-act="down" data-i="${i}">▼</button>
+            <button type="button" class="mini" data-cd-act="del" data-i="${i}">✕</button>
+          </td></tr>`;
+      }).join('') || '<tr><td colspan="7" class="hint">まだ曲がありません。上のボタンからCD（またはフォルダ）を選んでください。</td></tr>';
+      const total = items.filter(x => x.include).reduce((a, x) => a + (x.duration || 0), 0);
+      const pct = Math.min(100, total / CD_MAX_SEC * 100);
+      const bar = $('#cdMeterBar');
+      bar.style.width = pct + '%';
+      bar.classList.toggle('over', total > CD_MAX_SEC);
+      $('#cdTotal').textContent = `合計 ${fmtSec(total)} / 80:00（${items.filter(x => x.include).length}曲）` +
+        (total > CD_MAX_SEC ? '　⚠️ 1枚のCD-Rに入りません。「使う」のチェックを外して調整してください' : '');
+    }
+
+    $('#cdTrackBody').addEventListener('input', (e) => {
+      const t = e.target;
+      if (t.dataset.cdTitle != null) items[Number(t.dataset.cdTitle)].title = t.value;
+    });
+    $('#cdTrackBody').addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.dataset.cdInc != null) { items[Number(t.dataset.cdInc)].include = t.checked; render(); }
+    });
+    $('#cdTrackBody').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-cd-act]'); if (!b || busy) return;
+      const i = Number(b.dataset.i);
+      if (b.dataset.cdAct === 'up' && i > 0) [items[i - 1], items[i]] = [items[i], items[i - 1]];
+      if (b.dataset.cdAct === 'down' && i < items.length - 1) [items[i + 1], items[i]] = [items[i], items[i + 1]];
+      if (b.dataset.cdAct === 'del') items.splice(i, 1);
+      render();
+    });
+
+    /* ---------- 読み込み ---------- */
+    async function addFiles(fileList, fromFolder) {
+      const all = Array.from(fileList || []);
+      if (all.some(f => /\.cda$/i.test(f.name)) && !all.some(f => AUDIO_EXT.test(f.name))) {
+        alert('Windowsの音楽CD（Track01.cda など）は、ブラウザから直接は読めません。\n\nWindows Media Player の「CDの取り込み」（形式：WAV）で取り込んでから、取り込まれたフォルダを選んでください。\n（「📀 CD取り込み・コピー」画面の「🪟 Windowsの場合」に手順があります）');
+        return;
+      }
+      const files = all.filter(f => AUDIO_EXT.test(f.name)).sort((a, b) => natural(a.webkitRelativePath || a.name, b.webkitRelativePath || b.name));
+      if (!files.length) return toast('音声ファイルが見つかりませんでした', true);
+      if (fromFolder && files[0].webkitRelativePath) folderName = files[0].webkitRelativePath.split('/')[0];
+      const start = items.length;
+      files.forEach((f, k) => items.push({
+        id: Date.now() + '_' + k, name: f.name, title: guessTitle(f.name), include: true, duration: null, status: '読込済', file: f
+      }));
+      render();
+      for (let i = start; i < items.length; i++) {
+        const it = items[i];
+        it.duration = (await headerDuration(it.file)) ?? (await mediaDuration(it.file));
+        render();
+      }
+      toast(`${files.length}曲を読み込みました`);
+    }
+    $('#cdFolderInput').addEventListener('change', (e) => { addFiles(e.target.files, true); e.target.value = ''; });
+    $('#cdFileInput').addEventListener('change', (e) => { addFiles(e.target.files, false); e.target.value = ''; });
+    $('#cdClearBtn').addEventListener('click', () => { if (!busy) { items = []; folderName = ''; render(); } });
+
+    $('#cdFromDriveBtn').addEventListener('click', async () => {
+      const p = state.current;
+      if (!p?.id) return toast('「ダビング依頼」タブで、音源が登録されたCDを開いてください', true);
+      const list = (p.data.audioFiles || []);
+      if (!list.length) return toast('このCDにはDrive音源が登録されていません', true);
+      if (busy) return; busy = true;
+      try {
+        for (let k = 0; k < list.length; k++) {
+          const a = list[k];
+          progress(true, (k / list.length) * 100, `Driveから読み込み中… ${k + 1}/${list.length}「${a.name}」`);
+          let ab;
+          try {
+            if (/^(data:|blob:)/.test(a.url)) ab = await (await fetch(a.url)).arrayBuffer();
+            else {
+              const fid = a.fileId || driveId(a.url);
+              if (!fid) throw new Error('DriveのファイルIDが分かりません');
+              const r = await api('getFileData', { projectId: p.id, fileId: fid });
+              ab = base64ToBuffer(r.base64);
+            }
+          } catch (err) {
+            items.push({ id: 'd' + k, name: a.name, title: guessTitle(a.name), include: false, duration: 0, status: '読込失敗', statusCls: 'st-err' });
+            toast(`「${a.name}」：${err.message}`, true);
+            continue;
+          }
+          const blob = new Blob([ab]);
+          items.push({ id: 'd' + k + Date.now(), name: a.name, title: guessTitle(a.name), include: true, duration: await mediaDuration(blob), status: 'Drive', buffer: ab });
+          render();
+        }
+        // 曲目リストのタイトルがあれば順番に当てはめる
+        const tracks = (p.data.tracks || []).filter(t => t.title);
+        if (tracks.length === items.length) items.forEach((it, i) => { if (!it.title) it.title = tracks[i].title; });
+        render();
+        toast('Driveの音源を読み込みました');
+      } finally { busy = false; progress(false); }
+    });
+
+    const selected = () => items.filter(x => x.include && (x.file || x.buffer));
+
+    /* ---------- ② 曲目に反映 ---------- */
+    $('#cdApplyTracksBtn').addEventListener('click', () => {
+      const sel = items.filter(x => x.include);
+      if (!sel.length) return toast('曲がありません', true);
+      if (!state.current || !state.current.isOwner) {
+        state.current = { id: null, title: folderName || 'CDから取り込み', isOwner: true, visibility: 'private', ownerName: state.user?.name, data: emptyData() };
+      }
+      const artist = state.current.data.artist || '';
+      state.current.data.tracks = sel.map((x, i) => ({ title: x.title || `トラック${i + 1}`, artist, time: fmtSec(x.duration) }));
+      setMainTab('projects');
+      renderEditor();
+      toast('曲目リストに反映しました。「💾 保存する」で確定してください');
+    });
+
+    /* ---------- ② MP3にしてDriveへ ---------- */
+    $('#cdUploadBtn').addEventListener('click', async () => {
+      if (!needAgree() || busy) return;
+      const sel = selected();
+      if (!sel.length) return toast('アップロードする曲がありません', true);
+      if (!state.current || !state.current.isOwner) {
+        state.current = { id: null, title: folderName || 'CDから取り込み', isOwner: true, visibility: 'private', ownerName: state.user?.name, data: emptyData() };
+        renderEditor();
+      }
+      if (!state.current.id && !(await saveCurrent(true))) return;
+      const kbps = Number($('#cdMp3Rate').value) || 192;
+      busy = true;
+      let ok = 0;
+      try {
+        for (let k = 0; k < sel.length; k++) {
+          const it = sel[k]; const no = String(k + 1).padStart(2, '0');
+          const base = (k / sel.length) * 100;
+          try {
+            progress(true, base, `${no}「${it.title || it.name}」を変換中…`);
+            const [L, R] = await toCdPcm(it);
+            const mp3 = await encodeMp3(L, R, kbps, (r) => progress(true, base + r * 70 / sel.length, `${no}「${it.title || it.name}」をMP3に変換中… ${Math.round(r * 100)}%`));
+            if (mp3.size > (CFG.MAX_UPLOAD_MB || 25) * 1048576) throw new Error('ファイルが大きすぎます。音質を下げてください');
+            progress(true, base + 75 / sel.length, `${no}「${it.title || it.name}」をDriveへ保存中…（${(mp3.size / 1048576).toFixed(1)}MB）`);
+            const r = await api('uploadFile', {
+              projectId: state.current.id, kind: 'audio',
+              name: `${no} ${safeName(it.title || it.name.replace(/\.[^.]+$/, ''))}.mp3`,
+              mimeType: 'audio/mpeg', base64: await blobToBase64(mp3)
+            });
+            state.current.data.audioFiles.push({ name: r.file.name, url: r.file.url, fileId: r.file.fileId, source: 'cd' });
+            it.status = '保存済'; it.statusCls = 'st-ok'; ok++;
+          } catch (err) {
+            it.status = 'エラー'; it.statusCls = 'st-err';
+            toast(`「${it.title || it.name}」：${err.message}`, true);
+          }
+          render();
+        }
+        if (!state.current.data.tracks.some(t => t.title)) {
+          state.current.data.tracks = sel.map((x, i) => ({ title: x.title || `トラック${i + 1}`, artist: state.current.data.artist || '', time: fmtSec(x.duration) }));
+        }
+        renderEditor();
+        await saveCurrent(true);
+        toast(`${ok}曲をDriveへ保存しました`);
+      } finally { busy = false; progress(false); }
+    });
+
+    /* ---------- ③ 書き込み用WAV ---------- */
+    const README_TXT = (n, title) =>
+      `【${title}】書き込み用データ（${n}曲・CD規格WAV 44.1kHz/16bit/ステレオ）\r\n\r\n` +
+      `■ Windows\r\n  cd-burn.bat と cd-burn.ps1 を同じ場所に置き、cd-burn.bat をダブルクリック。\r\n  このフォルダと枚数を選ぶと、空のCD-Rに音楽CDとして書き込みます。\r\n\r\n` +
+      `■ Mac\r\n  ターミナルで bash cd-burn.command を実行し「2」を選んで、このフォルダを指定します。\r\n\r\n` +
+      `※ 曲順はファイル名の番号順です。私的利用の範囲でご利用ください。\r\n`;
+
+    $('#cdMakeWavBtn').addEventListener('click', async () => {
+      if (!needAgree() || busy) return;
+      const sel = selected();
+      if (!sel.length) return toast('書き込む曲がありません', true);
+      if (sel.length > 99) return toast('音楽CDは99曲までです', true);
+      const total = sel.reduce((a, x) => a + (x.duration || 0), 0);
+      if (total > CD_MAX_SEC && !confirm('合計が80分を超えています。1枚のCD-Rに入りきらない可能性があります。続けますか？')) return;
+
+      let dir = null;
+      if (window.showDirectoryPicker) {
+        try {
+          toast('保存先のフォルダを選んでください（新しい空のフォルダがおすすめ）');
+          dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'cd-burn', startIn: 'music' });
+        } catch (err) { if (err.name === 'AbortError') return; dir = null; }
+      } else if (!confirm(`このブラウザではフォルダにまとめて保存できないため、${sel.length}個のファイルを順番にダウンロードします。よろしいですか？\n（Chrome / Edge ならフォルダに保存できます）`)) return;
+
+      busy = true;
+      const title = state.current?.title || folderName || 'CD';
+      try {
+        for (let k = 0; k < sel.length; k++) {
+          const it = sel[k]; const no = String(k + 1).padStart(2, '0');
+          const fname = `${no} ${safeName(it.title || 'トラック' + (k + 1))}.wav`;
+          progress(true, (k / sel.length) * 100, `${no}「${it.title || it.name}」をCD規格に変換中…`);
+          try {
+            const [L, R] = await toCdPcm(it);
+            await tick();
+            const wav = encodeWav(L, R);
+            if (dir) {
+              const fh = await dir.getFileHandle(fname, { create: true });
+              const ws = await fh.createWritable(); await ws.write(wav); await ws.close();
+            } else {
+              const a = document.createElement('a'); a.href = URL.createObjectURL(wav); a.download = fname;
+              document.body.appendChild(a); a.click(); a.remove();
+              setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+              await new Promise(r => setTimeout(r, 800));
+            }
+            it.status = 'WAV作成'; it.statusCls = 'st-ok';
+          } catch (err) {
+            it.status = 'エラー'; it.statusCls = 'st-err';
+            toast(`「${it.title || it.name}」：${err.message}`, true);
+          }
+          render();
+        }
+        if (dir) {
+          const fh = await dir.getFileHandle('はじめにお読みください.txt', { create: true });
+          const ws = await fh.createWritable(); await ws.write(new Blob(['﻿' + README_TXT(sel.length, title)], { type: 'text/plain' })); await ws.close();
+        }
+        progress(true, 100, '完了しました');
+        alert(`書き込み用データ（${sel.length}曲）を作成しました。\n\n次は「③」の書き込みツールで、空のCD-Rに書き込んでください。\n${dir ? '保存先：選んだフォルダ' : '保存先：ダウンロードフォルダ（新しいフォルダにまとめて移すと便利です）'}`);
+      } finally { busy = false; setTimeout(() => progress(false), 1500); }
+    });
+
+    render();
+    return { refreshTarget };
+  })();
 
   /* ============================================================
    *  オープニング映像
