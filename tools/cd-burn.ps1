@@ -1,6 +1,6 @@
 ﻿<#
   ============================================================
-   CDダビング工房 — Windows用 音楽CD書き込みツール (cd-burn.ps1) v1.1.1
+   CDダビング工房 — Windows用 音楽CD書き込みツール (cd-burn.ps1) v1.1.2
   ------------------------------------------------------------
    ・Windows標準の書き込み機能（IMAPI2）だけで動作します（追加インストール不要）
    ・フォルダ内の WAV（44.1kHz / 16bit / ステレオ）をファイル名順に
@@ -209,10 +209,25 @@ try {
 
     Say ''
     Say ("[{0}/{1}枚目] 書き込みの準備をしています…" -f $copy, $Copies) 'Yellow'
-    $rec.AcquireExclusiveAccess($true, 'CDDubbingKobo')
+    # ※ 排他アクセスは IMAPI2 が内部で取得するため、ここでは取得しない（二重取得で失敗するため）
+    $prepared = $false
     try {
       $fmt.DoNotFinalizeMedia = $false
-      $fmt.PrepareMedia()   # ※ 空き容量は PrepareMedia の後でないと正しく取得できない
+      $tries = 0
+      while (-not $prepared) {
+        try { $fmt.PrepareMedia(); $prepared = $true }
+        catch {
+          $tries++
+          if ($tries -ge 3) { throw }
+          Say ("  ドライブの準備を待っています…（{0}/3）" -f $tries) 'DarkYellow'
+          Start-Sleep -Seconds 5
+          $fmt = New-Object -ComObject IMAPI2.MsftDiscFormat2TrackAtOnce
+          $fmt.Recorder = $rec
+          $fmt.ClientName = 'CDDubbingKobo'
+          $fmt.DoNotFinalizeMedia = $false
+        }
+      }
+      # ※ 空き容量は PrepareMedia の後でないと正しく取得できない
 
       $free = 0
       try { $free = [int64]$fmt.FreeSectorsOnMedia } catch { $free = 0 }
@@ -220,6 +235,7 @@ try {
         Say ("  CD-Rの空き：{0}　必要：{1}" -f (Format-Time $free), (Format-Time $need))
         if ($need -gt $free) {
           try { $fmt.ReleaseMedia() } catch {}
+          $prepared = $false
           Say ("容量が足りません（必要 {0} / 空き {1}）。曲を減らすか、80分のCD-Rをお使いください。" -f (Format-Time $need), (Format-Time $free)) 'Red'
           $failed = $true
           break
@@ -238,12 +254,12 @@ try {
       }
       Write-Host '  仕上げ処理（ファイナライズ）中 …' -NoNewline
       $fmt.ReleaseMedia()
+      $prepared = $false
       Write-Host ' OK' -ForegroundColor Green
     } catch {
-      try { $fmt.ReleaseMedia() } catch {}
-      throw
-    } finally {
-      try { $rec.ReleaseExclusiveAccess() } catch {}
+      $orig = $_          # ← 後片付けのエラーで元のエラーが上書きされないよう保存
+      if ($prepared) { try { $fmt.ReleaseMedia() } catch {} }
+      throw $orig
     }
     $done++
     Say ("✅ {0}/{1}枚目が完成しました！" -f $copy, $Copies) 'Green'
@@ -258,9 +274,20 @@ try {
   Say ("すべて終わりました（{0}枚）。CDプレーヤーで再生を確認してください。" -f $done) 'Cyan'
   Pause-Exit 0
 } catch {
+  $ex = $_.Exception
+  while ($ex.InnerException) { $ex = $ex.InnerException }
+  $hr = '0x{0:X8}' -f $ex.HResult
   Say ''
-  Say ('エラー：' + $_.Exception.Message) 'Red'
-  Say 'ヒント：未使用のCD-R（CD-RWやDVDは不可）か、ドライブが書き込み対応か確認してください。' 'DarkYellow'
+  Say ('エラー：' + $ex.Message + "（コード $hr）") 'Red'
+  $hint = if ($ex.Message -match 'ロック|使用中|排他|busy|lock|exclusive') {
+    'ドライブが他のアプリに使われています。Windows Media Player やエクスプローラーのCD画面を閉じてから、もう一度お試しください。'
+  } elseif ($ex.Message -match 'メディアがありません|no media|挿入|互換性|incompatible|サポートされていない') {
+    '未使用のCD-R（CD-RWやDVDは不可）を入れ直してください。'
+  } else {
+    'Windows Media Player などCDを使うアプリをすべて閉じ、未使用のCD-Rを入れ直してから、もう一度お試しください。'
+  }
+  Say ('ヒント：' + $hint) 'DarkYellow'
+  Say ("※ 解決しない場合は、この画面の写真（エラーコード $hr）を送ってください。") 'DarkGray'
   Pause-Exit 1
 } finally {
   Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
