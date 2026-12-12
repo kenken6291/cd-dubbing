@@ -296,6 +296,46 @@ th { font-size: .8rem; color: var(--sub); }
 .cd-progress progress { flex: 1; height: 16px; accent-color: var(--primary); }
 @media (max-width: 860px) { .helper-grid { grid-template-columns: 1fr; } }
 
+/* ---------- CDラベル ---------- */
+.label-layout { display: grid; grid-template-columns: minmax(320px, 430px) 1fr; gap: 18px; align-items: start; }
+.label-form fieldset { background: #fbfcfe; }
+.label-preview { position: sticky; top: 90px; display: grid; gap: 14px; }
+.pv-item { background: repeating-conic-gradient(#eef0f4 0 25%, #fff 0 50%) 0 0 / 16px 16px; border: 1px solid var(--line); border-radius: 12px; padding: 10px; text-align: center; }
+.pv-item p { margin: 0 0 6px; font-weight: 700; font-size: .9rem; text-align: left; }
+.pv-item canvas { max-width: 100%; height: auto; display: block; margin: 0 auto; filter: drop-shadow(0 3px 8px rgba(0,0,0,.18)); }
+.pv-disc { width: 340px; }
+.pv-front { width: 340px; }
+.pv-back { width: 100%; max-width: 480px; }
+.mini-label { font-weight: 700; margin: 0 0 4px; font-size: .9rem; }
+.palettes { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.palettes button { border: 2px solid #fff; border-radius: 999px; padding: 4px 10px 4px 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: .8rem; background: #fff; box-shadow: 0 0 0 1px var(--line); }
+.palettes button:hover { box-shadow: 0 0 0 2px var(--primary); }
+.palettes .sw { width: 22px; height: 22px; border-radius: 50%; display: inline-block; }
+.color-row { display: flex; gap: 12px; }
+.color-row label { display: flex; flex-direction: column; font-size: .85rem; margin-bottom: 8px; }
+.color-row input[type=color] { width: 64px; height: 36px; padding: 2px; border: 1.5px solid var(--line); border-radius: 8px; background: #fff; }
+.grid-3c { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.grid-3c label { font-size: .85rem; }
+.check-row { display: flex; gap: 16px; flex-wrap: wrap; }
+input[type=range] { width: 100%; margin-top: 10px; accent-color: var(--primary); }
+#printArea { display: none; }
+@media (max-width: 960px) {
+  .label-layout { grid-template-columns: 1fr; }
+  .label-preview { position: static; }
+  .grid-3c { grid-template-columns: 1fr 1fr; }
+}
+
+/* 印刷：ラベルだけを実寸で出す */
+@page { size: A4 portrait; margin: 0; }
+@media print {
+  body.printing > *:not(#printArea) { display: none !important; }
+  body.printing { background: #fff; display: block; min-height: 0; }
+  body.printing #printArea { display: block; }
+  .print-page { position: relative; width: 210mm; height: 296mm; overflow: hidden; page-break-after: always; break-after: page; }
+  .print-page:last-child { page-break-after: auto; break-after: auto; }
+  .print-page img { position: absolute; display: block; }
+}
+
 /* ---------- フッター ---------- */
 .app-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 14px 20px; color: var(--sub); font-size: .8rem; border-top: 1px solid var(--line); background: var(--paper); }
 

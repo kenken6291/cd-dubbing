@@ -6,7 +6,7 @@
   <title>CDダビング工房</title>
   <meta name="description" content="CDのダビング依頼・データ管理・家族友人への限定共有ができるWebアプリ">
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@500;700;900&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@500;700;900&family=Shippori+Mincho:wght@600;800&family=Noto+Sans+JP:wght@500;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -16,7 +16,7 @@
       <span class="disc" aria-hidden="true"></span>
       <div>
         <h1 id="appTitle">CDダビング工房</h1>
-        <small class="version" id="appVersion">v1.1.3</small>
+        <small class="version" id="appVersion">v1.2.0</small>
       </div>
       <span id="modeBadge" class="badge badge-mock" hidden>モック動作中</span>
     </div>
@@ -121,6 +121,7 @@
       <nav class="main-tabs">
         <button class="tab active" data-main-tab="projects">💿 ダビング依頼</button>
         <button class="tab" data-main-tab="cdcopy">📀 CD取り込み・コピー</button>
+        <button class="tab" data-main-tab="label">🏷️ CDラベル</button>
         <button class="tab" data-main-tab="sharing">👪 公開管理一覧</button>
         <button class="tab" data-main-tab="assistant">🤖 AIサポート</button>
         <button class="tab" data-main-tab="guide">📖 使い方ガイド</button>
@@ -398,6 +399,110 @@
         </div>
       </div>
 
+      <!-- ---- CDラベル作成 ---- -->
+      <div class="main-pane card" data-main-pane="label" hidden>
+        <h2>🏷️ CDラベルを作る</h2>
+        <p class="target-line">対象のCD：<b id="lbTarget"></b></p>
+
+        <div class="label-layout">
+          <!-- 設定 -->
+          <div class="label-form">
+            <fieldset>
+              <legend>✏️ 文字</legend>
+              <label>タイトル<input type="text" id="lbTitle" maxlength="60"></label>
+              <label>サブタイトル（アーティスト・作成者）<input type="text" id="lbSub" maxlength="60"></label>
+              <label>キャッチコピー（上の小さな文字）<input type="text" id="lbCatch" maxlength="40" placeholder="例：家族で歌った冬の歌"></label>
+              <label>下の文字（日付・贈る言葉など）<input type="text" id="lbFooter" maxlength="60"></label>
+              <div class="btn-row">
+                <button type="button" class="btn btn-ghost btn-sm" id="lbFromProject">↺ CDの情報から読み込む</button>
+                <button type="button" class="btn btn-accent btn-sm owner-ai" id="lbAiBtn">✨ AIに文案と配色を提案してもらう</button>
+              </div>
+            </fieldset>
+
+            <fieldset>
+              <legend>🎨 デザイン</legend>
+              <div class="grid-2">
+                <label>デザイン
+                  <select id="lbTemplate">
+                    <option value="simple">シンプル</option>
+                    <option value="classic">クラシック（外周の帯）</option>
+                    <option value="photo">写真を大きく</option>
+                    <option value="retro">レコード風</option>
+                  </select>
+                </label>
+                <label>文字の書体
+                  <select id="lbFont">
+                    <option value="maru">丸ゴシック（やさしい）</option>
+                    <option value="mincho">明朝（上品）</option>
+                    <option value="gothic">ゴシック（くっきり）</option>
+                  </select>
+                </label>
+              </div>
+              <p class="mini-label">配色</p>
+              <div class="palettes" id="lbPalettes"></div>
+              <div class="color-row">
+                <label>色1<input type="color" id="lbC1"></label>
+                <label>色2<input type="color" id="lbC2"></label>
+                <label>文字色<input type="color" id="lbText"></label>
+              </div>
+              <div class="grid-2">
+                <label>背景
+                  <select id="lbBg">
+                    <option value="gradient">グラデーション</option>
+                    <option value="solid">単色（色1）</option>
+                    <option value="jacket">ジャケット画像</option>
+                    <option value="file">パソコンの画像</option>
+                  </select>
+                </label>
+                <label>画像の暗さ（文字を読みやすく）<input type="range" id="lbDim" min="0" max="70" value="25"></label>
+              </div>
+              <label class="btn btn-ghost btn-sm file-btn" id="lbFileBtn" hidden>🖼️ 画像を選ぶ<input type="file" id="lbFile" accept="image/*" hidden></label>
+              <label class="check small"><input type="checkbox" id="lbTracks" checked> 盤面に曲目を入れる</label>
+            </fieldset>
+
+            <fieldset>
+              <legend>🖨️ 印刷の設定（ラベル用紙に合わせる）</legend>
+              <div class="grid-3c">
+                <label>盤面の直径
+                  <select id="lbOuter"><option value="116">116mm（標準）</option><option value="118">118mm</option><option value="120">120mm</option></select>
+                </label>
+                <label>中心の穴
+                  <select id="lbHole"><option value="41">41mm（標準）</option><option value="22">22mm</option><option value="17">17mm（小）</option><option value="0">なし</option></select>
+                </label>
+                <label>1枚の面数
+                  <select id="lbFaces"><option value="2">2面（上下）</option><option value="1">1面（中央）</option></select>
+                </label>
+              </div>
+              <div class="grid-3c">
+                <label>左右のずれ(mm)<input type="number" id="lbOffX" value="0" step="0.5"></label>
+                <label>上下のずれ(mm)<input type="number" id="lbOffY" value="0" step="0.5"></label>
+                <label>2面の中心間隔(mm)<input type="number" id="lbGap" value="137" step="0.5"></label>
+              </div>
+              <p class="hint">ラベル用紙の説明書にある寸法に合わせてください。初めは普通紙に試し印刷して、用紙と重ねて確認すると安心です。印刷時は「倍率100%（実際のサイズ）」「余白なし」を選んでください。</p>
+              <div class="check-row">
+                <label class="check small"><input type="checkbox" id="lbPrDisc" checked> 盤面</label>
+                <label class="check small"><input type="checkbox" id="lbPrFront" checked> ジャケット表</label>
+                <label class="check small"><input type="checkbox" id="lbPrBack" checked> 裏ジャケット</label>
+              </div>
+            </fieldset>
+
+            <div class="btn-row">
+              <button type="button" class="btn btn-primary" id="lbPrintBtn">🖨️ 印刷する（A4・実寸）</button>
+              <button type="button" class="btn btn-ghost" id="lbPngBtn">💾 画像で保存（PNG）</button>
+              <button type="button" class="btn btn-accent" id="lbDriveBtn">☁️ Driveに保存</button>
+            </div>
+            <ul id="lbSavedList" class="file-list"></ul>
+          </div>
+
+          <!-- プレビュー -->
+          <div class="label-preview">
+            <div class="pv-item"><p>💿 盤面ラベル</p><canvas id="lbDisc" class="pv-disc"></canvas></div>
+            <div class="pv-item"><p>📘 ジャケット表（120×120mm）</p><canvas id="lbFront" class="pv-front"></canvas></div>
+            <div class="pv-item"><p>📗 裏ジャケット・背表紙（151×118mm）</p><canvas id="lbBack" class="pv-back"></canvas></div>
+          </div>
+        </div>
+      </div>
+
       <!-- ---- 公開管理一覧 ---- -->
       <div class="main-pane card" data-main-pane="sharing" hidden>
         <h2>👪 公開管理一覧</h2>
@@ -435,7 +540,7 @@
   </main>
 
   <footer class="app-footer">
-    <span id="footerVersion">CDダビング工房 v1.1.3</span>
+    <span id="footerVersion">CDダビング工房 v1.2.0</span>
     <span>私的利用の範囲でご利用ください。著作権・原盤権を守りましょう。</span>
   </footer>
 
@@ -504,6 +609,8 @@
     <span id="micText">聞き取り中…（考えながら話してOK。終わったら停止を押してください）</span>
     <button class="btn btn-sm btn-danger" id="micStopBtn">停止</button>
   </div>
+
+  <div id="printArea" aria-hidden="true"></div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <div id="loading" class="loading" hidden><div class="spinner"></div><p id="loadingText">処理中…</p></div>

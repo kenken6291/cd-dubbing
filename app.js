@@ -1,5 +1,5 @@
 /* ============================================================
- *  CDダビング工房 — app.js (v1.1.3)
+ *  CDダビング工房 — app.js (v1.2.0)
  *  ・GAS URL未設定時はブラウザ内「モック動作モード」で全機能を試せます
  *  ・GAS URL設定時はそのまま本番稼働（Code.gsと同じAPI仕様）
  * ============================================================ */
@@ -730,6 +730,7 @@
     $$('[data-main-pane]').forEach(p => { p.hidden = p.dataset.mainPane !== name; });
     if (name === 'sharing') renderSharingTable();
     if (name === 'cdcopy') CD.refreshTarget();
+    if (name === 'label') Label.open();
   }
   $$('[data-main-tab]').forEach(t => t.addEventListener('click', () => setMainTab(t.dataset.mainTab)));
 
@@ -1274,6 +1275,8 @@
       text: '音声ファイルやジャケット写真、グーグルアーススタジオで作った映像をアップロードできます。大きなファイルは、グーグルドライブに入れてから共有リンクを貼り付けてください。' },
     { pic: '📀', title: 'CDから取り込んでコピーを作る', flow: 'CD取り込み・コピー → フォルダを選ぶ → WAVを作る → 書き込みツール',
       text: '「CD取り込み・コピー」の画面で、CDの曲を読み込みます。マックはCDをそのまま選べます。ウィンドウズは、ウィンドウズメディアプレーヤーでWAV形式に取り込んでから、そのフォルダを選びます。書き込み用データを作ったら、書き込みツールを使って空のCDアールに書き込みます。' },
+    { pic: '🏷️', title: 'CDのラベルを作る', flow: 'CDラベル → 文字・配色を選ぶ → 印刷',
+      text: '「CDラベル」の画面で、CDの盤面、ジャケットの表、裏ジャケットの三つのラベルを作れます。タイトルや曲目は自動で入ります。配色の見本を押すだけで色が変わり、AIに文案と配色を提案してもらうこともできます。市販のラベル用紙に、実際の大きさで印刷できます。' },
     { pic: '✨', title: 'AIに手伝ってもらう', flow: '曲順提案 / レーベル文案 / ナレーション',
       text: 'AIアシストのボタンで、曲順の提案、レーベルの文案、紹介ナレーションを作れます。ナレーションは再生ボタンで読み上げできます。' },
     { pic: '👪', title: '家族・友人にだけ公開', flow: '検索 → 追加 → 限定公開にする',
@@ -1832,6 +1835,525 @@
 
     render();
     return { refreshTarget };
+  })();
+
+  /* ============================================================
+   *  CDラベル作成（盤面・ジャケット表・裏ジャケット）
+   *   ・Canvasに300dpiで描画 → プレビュー / PNG / Drive / A4実寸印刷
+   * ============================================================ */
+  const Label = (() => {
+    const S = 300 / 25.4;                 // 1mm あたりのピクセル（300dpi）
+    const mm = (v) => v * S;
+    const FONTS = {
+      maru:   { fam: 'Zen Maru Gothic', bold: 900, mid: 700 },
+      mincho: { fam: 'Shippori Mincho', bold: 800, mid: 600 },
+      gothic: { fam: 'Noto Sans JP',    bold: 800, mid: 500 }
+    };
+    const PALETTES = [
+      { name: '夜空',       c1: '#1d2b53', c2: '#7e57c2', text: '#ffffff' },
+      { name: 'クリスマス', c1: '#0f5132', c2: '#b02a37', text: '#fff8e7' },
+      { name: '桜',         c1: '#fde2e4', c2: '#f4978e', text: '#5a2a27' },
+      { name: '青空',       c1: '#cfe8ff', c2: '#3a86ff', text: '#0b2545' },
+      { name: 'セピア',     c1: '#f4e9d8', c2: '#b08968', text: '#3e2c1c' },
+      { name: '夕焼け',     c1: '#ffb703', c2: '#e85d04', text: '#ffffff' },
+      { name: '森',         c1: '#e9edc9', c2: '#6a994e', text: '#1b3a1f' },
+      { name: 'モノクロ',   c1: '#ffffff', c2: '#cfcfcf', text: '#111111' }
+    ];
+    const F = (id) => $('#lb' + id);
+    let fileImageUrl = '';                // パソコンから選んだ画像（dataURL）
+    const imgCache = {};
+    let renderTimer = null;
+    let lastCanvas = {};
+
+    /* ---------- フォーム ⇔ 設定 ---------- */
+    function readForm() {
+      return {
+        title: F('Title').value.trim(), sub: F('Sub').value.trim(),
+        catch: F('Catch').value.trim(), footer: F('Footer').value.trim(),
+        template: F('Template').value, font: F('Font').value,
+        c1: F('C1').value, c2: F('C2').value, text: F('Text').value,
+        bg: F('Bg').value, dim: Number(F('Dim').value) / 100,
+        tracksOnDisc: F('Tracks').checked,
+        outer: Number(F('Outer').value), hole: Number(F('Hole').value),
+        faces: Number(F('Faces').value),
+        offX: Number(F('OffX').value) || 0, offY: Number(F('OffY').value) || 0, gap: Number(F('Gap').value) || 137
+      };
+    }
+    function writeForm(o) {
+      const set = (id, v) => { if (v !== undefined && v !== null) F(id).value = v; };
+      set('Title', o.title); set('Sub', o.sub); set('Catch', o.catch); set('Footer', o.footer);
+      set('Template', o.template); set('Font', o.font); set('C1', o.c1); set('C2', o.c2); set('Text', o.text);
+      set('Bg', o.bg); if (o.dim !== undefined) F('Dim').value = Math.round(o.dim * 100);
+      if (o.tracksOnDisc !== undefined) F('Tracks').checked = !!o.tracksOnDisc;
+      set('Outer', o.outer); set('Hole', o.hole); set('Faces', o.faces); set('OffX', o.offX); set('OffY', o.offY); set('Gap', o.gap);
+      F('FileBtn').hidden = F('Bg').value !== 'file';
+    }
+    function today() { const d = new Date(); return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`; }
+    function defaultsFromProject() {
+      const p = state.current; const d = p?.data || {};
+      const pal = PALETTES[0];
+      return {
+        title: p?.title || '', sub: d.artist || '', catch: '', footer: today(),
+        template: 'simple', font: 'maru', c1: pal.c1, c2: pal.c2, text: pal.text,
+        bg: d.jacketUrl ? 'jacket' : 'gradient', dim: 0.25, tracksOnDisc: true,
+        outer: 116, hole: 41, faces: 2, offX: 0, offY: 0, gap: 137
+      };
+    }
+    function tracks() {
+      return ((state.current?.data?.tracks) || []).filter(t => t.title || t.time)
+        .map((t, i) => ({ no: i + 1, title: t.title || `トラック${i + 1}`, time: t.time || '' }));
+    }
+    function totalTime(list) {
+      const sec = list.reduce((a, t) => { const m = String(t.time).match(/^(\d+):(\d{1,2})$/); return a + (m ? +m[1] * 60 + +m[2] : 0); }, 0);
+      return sec ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : '';
+    }
+
+    function open() {
+      const p = state.current;
+      F('Target').textContent = p ? `💿 ${p.title || '（無題）'}${p.isOwner ? '' : `（${p.ownerName}さんから共有）`}` : '（未選択）— 「ダビング依頼」タブでCDを開いてください';
+      const saved = p?.data?.label;
+      writeForm(Object.assign(defaultsFromProject(), saved || {}));
+      if (saved && !saved.title) F('Title').value = p.title || '';
+      $('#lbDriveBtn').disabled = !p?.isOwner;
+      $('#lbAiBtn').disabled = !p;
+      renderSaved();
+      schedule(0);
+    }
+
+    /* ---------- 画像の読み込み（Canvasを汚さないよう dataURL 化） ---------- */
+    function loadImage(src) {
+      return new Promise((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = () => reject(new Error('画像を読み込めませんでした'));
+        im.src = src;
+      });
+    }
+    async function getBgImage(o) {
+      try {
+        if (o.bg === 'file') return fileImageUrl ? (imgCache[fileImageUrl] ||= await loadImage(fileImageUrl)) : null;
+        if (o.bg === 'jacket') {
+          const url = state.current?.data?.jacketUrl || '';
+          if (!url) return null;
+          if (imgCache[url]) return imgCache[url];
+          let src = url;
+          if (!/^(data:|blob:)/.test(url)) {
+            const fid = driveId(url);
+            if (!fid || !state.current?.id) return null;
+            const r = await api('getFileData', { projectId: state.current.id, fileId: fid });
+            src = `data:${r.mimeType || 'image/jpeg'};base64,${r.base64}`;
+          }
+          imgCache[url] = await loadImage(src);
+          return imgCache[url];
+        }
+      } catch (err) {
+        toast('背景画像：' + err.message + '（グラデーションで表示します）', true);
+      }
+      return null;
+    }
+
+    /* ---------- 描画ヘルパー ---------- */
+    const font = (o, size, weight) => { const f = FONTS[o.font] || FONTS.maru; return `${weight === 'mid' ? f.mid : f.bold} ${size}px "${f.fam}", "Hiragino Sans", "Meiryo", sans-serif`; };
+    function fit(ctx, text, maxW, size, o, weight = 'bold', min = size * 0.45) {
+      let s = size;
+      ctx.font = font(o, s, weight);
+      while (ctx.measureText(text).width > maxW && s > min) { s *= 0.94; ctx.font = font(o, s, weight); }
+      let t = text;
+      if (ctx.measureText(t).width > maxW) {
+        while (t.length > 1 && ctx.measureText(t + '…').width > maxW) t = t.slice(0, -1);
+        t += '…';
+      }
+      return { text: t, size: s };
+    }
+    function hexA(hex, a) {
+      const h = hex.replace('#', ''); const n = parseInt(h.length === 3 ? h.split('').map(x => x + x).join('') : h, 16);
+      return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+    }
+    function drawCover(ctx, img, x, y, w, h) {
+      const r = Math.max(w / img.width, h / img.height);
+      const iw = img.width * r, ih = img.height * r;
+      ctx.drawImage(img, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih);
+    }
+    function drawBg(ctx, w, h, o, img, extraDim = 0) {
+      if (img) {
+        drawCover(ctx, img, 0, 0, w, h);
+        const a = Math.min(0.85, o.dim + extraDim);
+        if (a > 0) { ctx.fillStyle = `rgba(0,0,0,${a})`; ctx.fillRect(0, 0, w, h); }
+        return;
+      }
+      if (o.bg === 'solid') { ctx.fillStyle = o.c1; ctx.fillRect(0, 0, w, h); return; }
+      let g;
+      if (o.template === 'retro') { g = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.6); }
+      else g = ctx.createLinearGradient(0, 0, w, h);
+      g.addColorStop(0, o.c1); g.addColorStop(1, o.c2);
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    }
+    function arcText(ctx, text, cx, cy, r, centerAngle, bottom) {
+      const widths = [...text].map(ch => ctx.measureText(ch).width);
+      const total = widths.reduce((a, b) => a + b, 0) / r;
+      let ang = bottom ? centerAngle + total / 2 : centerAngle - total / 2;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      [...text].forEach((ch, i) => {
+        const a = widths[i] / r;
+        const mid = bottom ? ang - a / 2 : ang + a / 2;
+        ctx.save();
+        ctx.translate(cx + r * Math.cos(mid), cy + r * Math.sin(mid));
+        ctx.rotate(bottom ? mid - Math.PI / 2 : mid + Math.PI / 2);
+        ctx.fillText(ch, 0, 0);
+        ctx.restore();
+        ang = bottom ? ang - a : ang + a;
+      });
+    }
+    function fitArc(ctx, text, r, maxAngle, size, o, weight) {
+      let s = size; ctx.font = font(o, s, weight);
+      while (ctx.measureText(text).width / r > maxAngle && s > size * 0.4) { s *= 0.94; ctx.font = font(o, s, weight); }
+      return s;
+    }
+    function shadowOn(ctx, on) {
+      ctx.shadowColor = on ? 'rgba(0,0,0,.55)' : 'transparent';
+      ctx.shadowBlur = on ? mm(0.8) : 0;
+    }
+
+    /* ---------- 盤面ラベル ---------- */
+    function drawDisc(cv, o, img) {
+      const D = Math.round(mm(o.outer)); cv.width = D; cv.height = D;
+      const ctx = cv.getContext('2d');
+      const c = D / 2, R = D / 2, rh = mm(o.hole / 2), Rmm = o.outer / 2;
+      ctx.clearRect(0, 0, D, D);
+      ctx.save();
+      ctx.beginPath(); ctx.arc(c, c, R, 0, Math.PI * 2);
+      if (rh > 0) ctx.arc(c, c, rh, 0, Math.PI * 2, true);
+      ctx.clip();
+      drawBg(ctx, D, D, o, img);
+
+      // 飾り
+      ctx.lineWidth = mm(0.3);
+      if (o.template === 'simple') {
+        ctx.strokeStyle = hexA(o.text, 0.35); ctx.beginPath(); ctx.arc(c, c, R - mm(3), 0, Math.PI * 2); ctx.stroke();
+      } else if (o.template === 'classic') {
+        ctx.fillStyle = hexA(o.c2, img ? 0.85 : 1);
+        ctx.beginPath(); ctx.arc(c, c, R, 0, Math.PI * 2); ctx.arc(c, c, R - mm(8), 0, Math.PI * 2, true); ctx.fill();
+        ctx.strokeStyle = hexA(o.text, 0.6); ctx.beginPath(); ctx.arc(c, c, R - mm(8.6), 0, Math.PI * 2); ctx.stroke();
+      } else if (o.template === 'retro') {
+        ctx.lineWidth = mm(0.15); ctx.strokeStyle = hexA(o.text, 0.09);
+        for (let r = rh + mm(5); r < R - mm(1.5); r += mm(1.1)) { ctx.beginPath(); ctx.arc(c, c, r, 0, Math.PI * 2); ctx.stroke(); }
+      } else if (o.template === 'photo' && img) {
+        const g = ctx.createRadialGradient(c, c, R * 0.35, c, c, R);
+        g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.45)');
+        ctx.fillStyle = g; ctx.fillRect(0, 0, D, D);
+      }
+      if (rh > 0) { ctx.lineWidth = mm(0.4); ctx.strokeStyle = hexA(o.text, 0.3); ctx.beginPath(); ctx.arc(c, c, rh + mm(1.6), 0, Math.PI * 2); ctx.stroke(); }
+
+      // 文字
+      ctx.fillStyle = o.text; shadowOn(ctx, !!img);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      const chord = (ymm, margin = 6) => 2 * Math.sqrt(Math.max(0, Rmm * Rmm - ymm * ymm)) - margin * 2;
+      const holeMm = o.hole / 2;
+      if (o.template === 'retro') {
+        if (o.catch) { ctx.font = font(o, mm(3), 'mid'); fitArc(ctx, o.catch, R - mm(6), Math.PI * 0.8, mm(3), o, 'mid'); arcText(ctx, o.catch, c, c, R - mm(5.5), -Math.PI / 2, false); }
+        const ts = fitArc(ctx, o.title || ' ', R - mm(13), Math.PI * 0.85, mm(8), o, 'bold'); ctx.font = font(o, ts, 'bold');
+        arcText(ctx, o.title, c, c, R - mm(12.5), -Math.PI / 2, false);
+        if (o.sub) { const ss = fitArc(ctx, o.sub, R - mm(20), Math.PI * 0.7, mm(4), o, 'mid'); ctx.font = font(o, ss, 'mid'); arcText(ctx, o.sub, c, c, R - mm(20), -Math.PI / 2, false); }
+      } else {
+        const top = -Math.max(holeMm, 8);
+        const yTitle = Math.min(-31, top - 10);
+        if (o.catch) { const f1 = fit(ctx, o.catch, mm(chord(yTitle - 11, 10)), mm(3.2), o, 'mid'); ctx.font = font(o, f1.size, 'mid'); ctx.fillText(f1.text, c, c + mm(yTitle - 10.5)); }
+        const f2 = fit(ctx, o.title || ' ', mm(chord(yTitle - 4, 8)), mm(8.5), o, 'bold'); ctx.font = font(o, f2.size, 'bold'); ctx.fillText(f2.text, c, c + mm(yTitle));
+        if (o.sub) { const f3 = fit(ctx, o.sub, mm(chord(yTitle + 8, 8)), mm(4.2), o, 'mid'); ctx.font = font(o, f3.size, 'mid'); ctx.fillText(f3.text, c, c + mm(yTitle + 8)); }
+      }
+
+      // 曲目（穴の下側）
+      const list = tracks();
+      if (o.tracksOnDisc && list.length) {
+        const topMm = Math.max(holeMm, 6) + 4.5;
+        const botMm = Rmm - (o.template === 'classic' ? 11 : 9);
+        const cols = list.length > 8 ? 2 : 1;
+        const rows = Math.ceil(list.length / cols);
+        const lh = Math.min(3.6, (botMm - topMm) / rows);
+        if (lh >= 1.9) {
+          const fs = mm(lh * 0.74);
+          ctx.font = font(o, fs, 'mid'); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+          // 一番下の行でも円からはみ出さない幅で、全行の左端をそろえる
+          const half = Math.sqrt(Math.max(0, Rmm * Rmm - (topMm + lh * rows + 0.5) ** 2)) - 4;
+          list.forEach((t, i) => {
+            const col = Math.floor(i / rows), row = i % rows;
+            const y = topMm + lh * (row + 0.85);
+            const colW = cols === 1 ? half * 2 : half - 1.5;
+            const left = cols === 1 ? -half : (col === 0 ? -half : 1.5);
+            const f = fit(ctx, `${t.no}. ${t.title}`, mm(colW), fs, o, 'mid', fs * 0.7);
+            ctx.font = font(o, f.size, 'mid');
+            ctx.fillText(f.text, c + mm(left), c + mm(y));
+          });
+        } else {
+          ctx.font = font(o, mm(3), 'mid'); ctx.textAlign = 'center';
+          ctx.fillText(`全${list.length}曲 ${totalTime(list)}`, c, c + mm(topMm + 5));
+        }
+      }
+      // 下の文字（円弧）
+      if (o.footer) {
+        const r = o.template === 'classic' ? R - mm(4) : R - mm(4.6);
+        const fs = fitArc(ctx, o.footer, r, Math.PI * 0.75, mm(2.8), o, 'mid');
+        ctx.font = font(o, fs, 'mid'); arcText(ctx, o.footer, c, c, r, Math.PI / 2, true);
+      }
+      ctx.restore();
+      // 切り取り線
+      shadowOn(ctx, false);
+      ctx.lineWidth = mm(0.12); ctx.strokeStyle = '#9aa0a6';
+      ctx.beginPath(); ctx.arc(c, c, R - mm(0.06), 0, Math.PI * 2); ctx.stroke();
+      if (rh > 0) { ctx.beginPath(); ctx.arc(c, c, rh, 0, Math.PI * 2); ctx.stroke(); }
+    }
+
+    /* ---------- ジャケット表 120×120 ---------- */
+    function drawFront(cv, o, img) {
+      const W = Math.round(mm(120)); cv.width = W; cv.height = W;
+      const ctx = cv.getContext('2d');
+      drawBg(ctx, W, W, o, img);
+      if (img) {
+        const g = ctx.createLinearGradient(0, W * 0.5, 0, W);
+        g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.55)');
+        ctx.fillStyle = g; ctx.fillRect(0, 0, W, W);
+      } else if (o.template === 'retro') {
+        ctx.lineWidth = mm(0.15); ctx.strokeStyle = hexA(o.text, 0.1);
+        for (let r = mm(8); r < mm(46); r += mm(1.1)) { ctx.beginPath(); ctx.arc(W / 2, mm(48), r, 0, Math.PI * 2); ctx.stroke(); }
+        ctx.fillStyle = hexA(o.c2, 0.9); ctx.beginPath(); ctx.arc(W / 2, mm(48), mm(14), 0, Math.PI * 2); ctx.fill();
+      } else if (o.template === 'classic') {
+        ctx.strokeStyle = hexA(o.text, 0.7); ctx.lineWidth = mm(0.6); ctx.strokeRect(mm(6), mm(6), W - mm(12), W - mm(12));
+        ctx.lineWidth = mm(0.2); ctx.strokeRect(mm(7.5), mm(7.5), W - mm(15), W - mm(15));
+      } else {
+        ctx.fillStyle = hexA(o.text, 0.1);
+        ctx.beginPath(); ctx.arc(W * 0.78, W * 0.3, mm(30), 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(W * 0.78, W * 0.3, mm(9), 0, Math.PI * 2); ctx.fillStyle = hexA(o.c1, 0.6); ctx.fill();
+      }
+      ctx.fillStyle = o.text; shadowOn(ctx, !!img); ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      if (o.catch) { const f = fit(ctx, o.catch, mm(100), mm(4.6), o, 'mid'); ctx.font = font(o, f.size, 'mid'); ctx.fillText(f.text, W / 2, mm(17)); }
+      const f2 = fit(ctx, o.title || ' ', mm(104), mm(12), o, 'bold'); ctx.font = font(o, f2.size, 'bold'); ctx.fillText(f2.text, W / 2, mm(93));
+      if (o.sub) { const f3 = fit(ctx, o.sub, mm(100), mm(5.6), o, 'mid'); ctx.font = font(o, f3.size, 'mid'); ctx.fillText(f3.text, W / 2, mm(104)); }
+      shadowOn(ctx, false);
+      ctx.lineWidth = mm(0.12); ctx.strokeStyle = '#9aa0a6'; ctx.strokeRect(0, 0, W, W);
+    }
+
+    /* ---------- 裏ジャケット 151×118（背表紙 6.5mm×2） ---------- */
+    function drawBack(cv, o, img) {
+      const W = Math.round(mm(151)), H = Math.round(mm(118));
+      cv.width = W; cv.height = H;
+      const ctx = cv.getContext('2d');
+      drawBg(ctx, W, H, o, img, img ? 0.3 : 0);
+      // 背表紙
+      ctx.fillStyle = hexA(o.c2, img ? 0.9 : 1);
+      ctx.fillRect(0, 0, mm(6.5), H); ctx.fillRect(W - mm(6.5), 0, mm(6.5), H);
+      const spine = [o.title, o.sub].filter(Boolean).join('　／　');
+      ctx.fillStyle = o.text; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      [mm(3.25), W - mm(3.25)].forEach(x => {
+        ctx.save(); ctx.translate(x, H / 2); ctx.rotate(Math.PI / 2);
+        const f = fit(ctx, spine || ' ', mm(108), mm(3.6), o, 'bold'); ctx.font = font(o, f.size, 'bold'); ctx.fillText(f.text, 0, 0);
+        ctx.restore();
+      });
+      // 本体
+      shadowOn(ctx, !!img);
+      const L = mm(14), Rt = W - mm(14);
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = o.text;
+      const f1 = fit(ctx, o.title || ' ', Rt - L, mm(6.2), o, 'bold'); ctx.font = font(o, f1.size, 'bold'); ctx.fillText(f1.text, L, mm(15));
+      if (o.sub) { const f = fit(ctx, o.sub, Rt - L, mm(3.6), o, 'mid'); ctx.font = font(o, f.size, 'mid'); ctx.fillText(f.text, L, mm(21.5)); }
+      ctx.strokeStyle = hexA(o.text, 0.5); ctx.lineWidth = mm(0.25);
+      ctx.beginPath(); ctx.moveTo(L, mm(25)); ctx.lineTo(Rt, mm(25)); ctx.stroke();
+
+      const list = tracks();
+      if (list.length) {
+        const cols = list.length > 14 ? 2 : 1;
+        const rows = Math.ceil(list.length / cols);
+        const lh = Math.min(6, 72 / rows);
+        const fs = mm(Math.min(3.8, lh * 0.62));
+        const colW = (Rt - L - (cols - 1) * mm(6)) / cols;
+        list.forEach((t, i) => {
+          const col = Math.floor(i / rows), row = i % rows;
+          const x0 = L + col * (colW + mm(6)), x1 = x0 + colW;
+          const y = mm(31 + lh * (row + 0.8));
+          ctx.font = font(o, fs, 'mid');
+          ctx.textAlign = 'right'; ctx.fillText(String(t.no), x0 + mm(5), y);
+          ctx.fillText(t.time, x1, y);
+          ctx.textAlign = 'left';
+          const f = fit(ctx, t.title, colW - mm(8) - mm(14), fs, o, 'mid', fs * 0.7);
+          ctx.font = font(o, f.size, 'mid'); ctx.fillText(f.text, x0 + mm(8), y);
+        });
+      }
+      ctx.font = font(o, mm(2.8), 'mid'); ctx.textAlign = 'left';
+      const tt = totalTime(list);
+      ctx.fillText(`${list.length}曲${tt ? '　合計 ' + tt : ''}`, L, mm(109));
+      ctx.textAlign = 'right';
+      ctx.fillText([o.footer, '私的利用のための複製です'].filter(Boolean).join('　・　'), Rt, mm(109));
+      shadowOn(ctx, false);
+      // 折り線・切り取り線
+      ctx.setLineDash([mm(1), mm(1)]); ctx.strokeStyle = '#9aa0a6'; ctx.lineWidth = mm(0.12);
+      [mm(6.5), W - mm(6.5)].forEach(x => { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); });
+      ctx.setLineDash([]); ctx.strokeRect(0, 0, W, H);
+    }
+
+    /* ---------- 描画まとめ ---------- */
+    async function render() {
+      const o = readForm();
+      const f = FONTS[o.font] || FONTS.maru;
+      const sample = [o.title, o.sub, o.catch, o.footer, ...tracks().map(t => t.title)].join('') + '0123456789曲合計';
+      try {
+        await Promise.all([document.fonts.load(`${f.bold} 40px "${f.fam}"`, sample), document.fonts.load(`${f.mid} 40px "${f.fam}"`, sample)]);
+      } catch {}
+      const img = (o.bg === 'jacket' || o.bg === 'file') ? await getBgImage(o) : null;
+      drawDisc($('#lbDisc'), o, img);
+      drawFront($('#lbFront'), o, img);
+      drawBack($('#lbBack'), o, img);
+      lastCanvas = { disc: $('#lbDisc'), front: $('#lbFront'), back: $('#lbBack') };
+      return o;
+    }
+    function schedule(ms = 200) { clearTimeout(renderTimer); renderTimer = setTimeout(() => render().catch(e => toast(e.message, true)), ms); }
+
+    /* ---------- イベント ---------- */
+    $('#lbPalettes').innerHTML = PALETTES.map((p, i) =>
+      `<button type="button" data-pal="${i}"><span class="sw" style="background:linear-gradient(135deg,${p.c1},${p.c2});border:1px solid ${p.text}"></span>${esc(p.name)}</button>`).join('');
+    $('#lbPalettes').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pal]'); if (!b) return;
+      const p = PALETTES[Number(b.dataset.pal)];
+      F('C1').value = p.c1; F('C2').value = p.c2; F('Text').value = p.text;
+      if (F('Bg').value === 'solid') F('Bg').value = 'gradient';
+      schedule(0);
+    });
+    const pane = $('[data-main-pane="label"]');
+    pane.addEventListener('input', (e) => { if (e.target.closest('.label-form')) schedule(); });
+    pane.addEventListener('change', (e) => {
+      if (e.target.id === 'lbBg') F('FileBtn').hidden = F('Bg').value !== 'file';
+      if (e.target.id === 'lbBg' && F('Bg').value === 'jacket' && !state.current?.data?.jacketUrl) toast('このCDにはジャケット画像が登録されていません', true);
+      if (e.target.closest('.label-form')) schedule(0);
+    });
+    F('File').addEventListener('change', (e) => {
+      const file = e.target.files[0]; e.target.value = '';
+      if (!file) return;
+      const fr = new FileReader();
+      fr.onload = () => { fileImageUrl = String(fr.result); schedule(0); };
+      fr.readAsDataURL(file);
+    });
+    $('#lbFromProject').addEventListener('click', () => {
+      const d = defaultsFromProject();
+      writeForm({ title: d.title, sub: d.sub, footer: d.footer });
+      schedule(0);
+    });
+
+    $('#lbAiBtn').addEventListener('click', async () => {
+      if (!state.current) return toast('先にCDを開いてください', true);
+      loading(true, 'AIがラベルの文案と配色を考えています…');
+      try {
+        const d = state.current.data || {};
+        const list = tracks().map(t => t.title).slice(0, 30).join('、');
+        const text = await askGemini({
+          task: 'chat', json: true,
+          system: '出力はJSONのみ。色は#RRGGBB形式。文字色は背景とのコントラストを十分にとること。',
+          prompt: `CDラベルのデザイン案を1つ提案してください。\n` +
+            `出力形式: {"title":"タイトル(20字以内)","sub":"サブタイトル(20字以内)","catch":"キャッチコピー(15字以内)","footer":"盤面下の短い言葉(20字以内)","c1":"#","c2":"#","text":"#","template":"simple|classic|photo|retro","font":"maru|mincho|gothic"}\n\n` +
+            `CDタイトル: ${state.current.title}\nアーティスト: ${d.artist || ''}\n曲目: ${list || '未入力'}\nレーベルメモ: ${d.labelMemo || 'なし'}\nメモ: ${d.notes || 'なし'}`
+        });
+        const j = JSON.parse(text.replace(/^```json|```$/g, '').trim());
+        const hex = (v) => /^#[0-9a-f]{6}$/i.test(v || '') ? v : undefined;
+        writeForm({
+          title: j.title || undefined, sub: j.sub || undefined, catch: j.catch || '', footer: j.footer || undefined,
+          c1: hex(j.c1), c2: hex(j.c2), text: hex(j.text),
+          template: ['simple', 'classic', 'photo', 'retro'].includes(j.template) ? j.template : undefined,
+          font: ['maru', 'mincho', 'gothic'].includes(j.font) ? j.font : undefined
+        });
+        if (F('Bg').value === 'solid') F('Bg').value = 'gradient';
+        schedule(0);
+        toast('AIの提案を反映しました。気に入らない所は自由に直してください');
+      } catch (err) { toast(err.message, true); }
+      finally { loading(false); }
+    });
+
+    /* ---------- 設定をCDに保存 ---------- */
+    async function saveSettings(silent) {
+      if (!state.current?.isOwner) return false;
+      state.current.data.label = readForm();
+      if (!state.current.id) return saveCurrent(true);
+      return saveCurrent(true).then(ok => { if (ok && !silent) toast('ラベルの設定をCDに保存しました'); return ok; });
+    }
+
+    /* ---------- PNG保存 ---------- */
+    const baseName = () => safeFile(readForm().title || state.current?.title || 'CD');
+    function safeFile(s) { return String(s).replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 50) || 'CD'; }
+    function canvasBlob(cv) { return new Promise((res, rej) => cv.toBlob(b => b ? res(b) : rej(new Error('画像を作れませんでした')), 'image/png')); }
+
+    $('#lbPngBtn').addEventListener('click', async () => {
+      loading(true, '画像を作っています…');
+      try {
+        await render();
+        const items = [['disc', '盤面'], ['front', 'ジャケット表'], ['back', '裏ジャケット']];
+        for (const [k, name] of items) {
+          const blob = await canvasBlob(lastCanvas[k]);
+          const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+          a.download = `${baseName()}_${name}.png`; document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+          await new Promise(r => setTimeout(r, 600));
+        }
+        toast('3枚の画像（300dpi）を保存しました');
+      } catch (err) { toast(err.message, true); }
+      finally { loading(false); }
+    });
+
+    /* ---------- Driveに保存 ---------- */
+    function renderSaved() {
+      const list = state.current?.data?.labelFiles || [];
+      $('#lbSavedList').innerHTML = list.map(f => `<li><span class="name">🏷️ ${esc(f.name)}</span><a href="${esc(f.url)}" target="_blank" rel="noopener">開く ↗</a></li>`).join('');
+    }
+    $('#lbDriveBtn').addEventListener('click', async () => {
+      if (!state.current?.isOwner) return toast('Driveに保存できるのは作成者のみです', true);
+      loading(true, 'ラベル画像をDriveへ保存しています…');
+      try {
+        if (!state.current.id && !(await saveCurrent(true))) return;
+        await render();
+        state.current.data.labelFiles = state.current.data.labelFiles || [];
+        const stamp = today().replace(/\./g, '');
+        for (const [k, name] of [['disc', '盤面'], ['front', 'ジャケット表'], ['back', '裏ジャケット']]) {
+          const blob = await canvasBlob(lastCanvas[k]);
+          const base64 = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(blob); });
+          const r = await api('uploadFile', { projectId: state.current.id, kind: 'other', name: `ラベル_${name}_${baseName()}_${stamp}.png`, mimeType: 'image/png', base64 });
+          state.current.data.labelFiles.push({ name: r.file.name, url: r.file.url, fileId: r.file.fileId });
+        }
+        await saveSettings(true);
+        renderSaved();
+        toast('ラベル画像3枚と設定をDriveに保存しました');
+      } catch (err) { toast(err.message, true); }
+      finally { loading(false); }
+    });
+
+    /* ---------- A4 実寸印刷 ---------- */
+    $('#lbPrintBtn').addEventListener('click', async () => {
+      const pr = { disc: F('PrDisc').checked, front: F('PrFront').checked, back: F('PrBack').checked };
+      if (!pr.disc && !pr.front && !pr.back) return toast('印刷するものを選んでください', true);
+      loading(true, '印刷の準備をしています…');
+      try {
+        const o = await render();
+        const url = (k) => lastCanvas[k].toDataURL('image/png');
+        const img = (src, x, y, w, h) => `<img src="${src}" style="left:${x}mm;top:${y}mm;width:${w}mm;height:${h}mm">`;
+        let html = '';
+        if (pr.disc) {
+          const d = o.outer, src = url('disc');
+          const cx = 105 + o.offX;
+          const centers = o.faces === 2 ? [148.5 - o.gap / 2, 148.5 + o.gap / 2] : [148.5];
+          html += `<div class="print-page">${centers.map(cy => img(src, cx - d / 2, cy + o.offY - d / 2, d, d)).join('')}</div>`;
+        }
+        if (pr.front || pr.back) {
+          html += `<div class="print-page">` +
+            (pr.front ? img(url('front'), 45 + o.offX, 12 + o.offY, 120, 120) : '') +
+            (pr.back ? img(url('back'), 29.5 + o.offX, 150 + o.offY, 151, 118) : '') + `</div>`;
+        }
+        const area = $('#printArea');
+        area.innerHTML = html;
+        await Promise.all($$('img', area).map(i => i.decode().catch(() => {})));
+        saveSettings(true);
+        loading(false);
+        document.body.classList.add('printing');
+        const done = () => { document.body.classList.remove('printing'); area.innerHTML = ''; window.removeEventListener('afterprint', done); };
+        window.addEventListener('afterprint', done);
+        window.print();
+        setTimeout(() => { if (document.body.classList.contains('printing')) done(); }, 60000);
+      } catch (err) { loading(false); toast(err.message, true); }
+    });
+
+    return { open, render };
   })();
 
   /* ============================================================
