@@ -1,6 +1,6 @@
 ﻿<#
   ============================================================
-   CDダビング工房 — Windows用 音楽CD書き込みツール (cd-burn.ps1) v1.1.2
+   CDダビング工房 — Windows用 音楽CD書き込みツール (cd-burn.ps1) v1.1.3
   ------------------------------------------------------------
    ・Windows標準の書き込み機能（IMAPI2）だけで動作します（追加インストール不要）
    ・フォルダ内の WAV（44.1kHz / 16bit / ステレオ）をファイル名順に
@@ -171,6 +171,19 @@ $wavs = Get-ChildItem -LiteralPath $Folder -File | Where-Object { $_.Extension -
 if ($wavs.Count -eq 0) { Say 'WAVファイルがありません。アプリの「書き込み用データ（WAV）を作る」で作成してください。' 'Red'; Pause-Exit 1 }
 if ($wavs.Count -gt 99) { Say '音楽CDは99曲までです。' 'Red'; Pause-Exit 1 }
 
+# 同じ曲番号のファイルが混ざっていないか（例：「05 トラック 5.wav」と「05 トラック5.wav」）
+$dups = $wavs | Where-Object { $_.BaseName -match '^\s*(\d{1,3})' } |
+  Group-Object { [int]([regex]::Match($_.BaseName, '^\s*(\d{1,3})').Groups[1].Value) } |
+  Where-Object { $_.Count -gt 1 }
+if ($dups) {
+  Say '⚠️ 同じ曲番号のファイルが複数あります（取り込み元のWAVと書き込み用WAVが混ざっている可能性があります）：' 'Red'
+  foreach ($g in $dups) { Say ("  {0:00}番：{1}" -f [int]$g.Name, (($g.Group | ForEach-Object { $_.Name }) -join ' ／ ')) 'Red' }
+  Say ''
+  Say 'アプリの「書き込み用データ（WAV）を作る」では、新しい空のフォルダを保存先に選んでください。' 'DarkYellow'
+  Say 'そのフォルダには、書き込みたい曲だけを入れてください。' 'DarkYellow'
+  Pause-Exit 1
+}
+
 # 枚数
 if ($Copies -le 0) {
   $c = Read-Host '何枚作りますか？（そのままEnterで1枚）'
@@ -194,6 +207,10 @@ try {
     Say ("  {0,2}. {1}  ({2})" -f $i, $w.BaseName, (Format-Time $sec))
   }
   Say ("合計：{0}（{1}曲）" -f (Format-Time ($totalSectors + 150 * $tracks.Count)), $tracks.Count) 'Green'
+  if (($totalSectors + 150 * $tracks.Count) -gt 360000) {
+    Say '⚠️ 合計が80分を超えているため、1枚のCD-Rに入りません。曲を減らしてください。' 'Red'
+    Pause-Exit 1
+  }
 
   $r = Get-Recorder
   $rec = $r.Recorder
@@ -212,7 +229,7 @@ try {
     # ※ 排他アクセスは IMAPI2 が内部で取得するため、ここでは取得しない（二重取得で失敗するため）
     $prepared = $false
     try {
-      $fmt.DoNotFinalizeMedia = $false
+      # ※ DoNotFinalizeMedia は既定で False（=ファイナライズする）。設定すると 0xC0AA0502 になるため触らない
       $tries = 0
       while (-not $prepared) {
         try { $fmt.PrepareMedia(); $prepared = $true }
@@ -224,7 +241,6 @@ try {
           $fmt = New-Object -ComObject IMAPI2.MsftDiscFormat2TrackAtOnce
           $fmt.Recorder = $rec
           $fmt.ClientName = 'CDDubbingKobo'
-          $fmt.DoNotFinalizeMedia = $false
         }
       }
       # ※ 空き容量は PrepareMedia の後でないと正しく取得できない
