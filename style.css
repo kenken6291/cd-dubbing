@@ -319,6 +319,26 @@ th { font-size: .8rem; color: var(--sub); }
 .check-row { display: flex; gap: 16px; flex-wrap: wrap; }
 input[type=range] { width: 100%; margin-top: 10px; accent-color: var(--primary); }
 #printArea { display: none; }
+.saved-box { background: #f7fbf8 !important; }
+.scope-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; padding: 8px 10px; margin-bottom: 8px; background: #fff; border: 1px solid var(--line); border-radius: 10px; }
+.sv-group { font-weight: 900; font-size: .9rem; padding: 6px 4px 0; color: var(--primary); border-bottom: 1px dashed var(--line); }
+.sv-group small { font-weight: 500; color: var(--sub); margin-left: 4px; }
+.saved-list { display: grid; gap: 8px; margin: 8px 0; max-height: 460px; overflow: auto; }
+.saved-item { display: grid; grid-template-columns: auto 1fr auto auto; gap: 10px; align-items: center; padding: 8px; border: 1.5px solid var(--line); border-radius: 12px; background: #fff; }
+.saved-item.on { border-color: var(--primary); background: #eef3f9; }
+.sv-check { display: flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; }
+.sv-check input { width: 20px; height: 20px; accent-color: var(--primary); }
+.sv-th { width: 64px; height: 64px; object-fit: contain; background: repeating-conic-gradient(#eef0f4 0 25%, #fff 0 50%) 0 0 / 10px 10px; border-radius: 6px; border: 1px solid var(--line); }
+.sv-th.round { border-radius: 50%; }
+.sv-meta { display: flex; flex-direction: column; min-width: 0; font-size: .88rem; }
+.sv-meta small { color: var(--sub); font-size: .72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-meta .tag { align-self: flex-start; font-size: .7rem; background: #fff3c4; color: #7a5a00; padding: 0 6px; border-radius: 999px; font-weight: 700; }
+.sv-qty { display: flex; flex-direction: column; font-size: .72rem; margin: 0; }
+.sv-qty input { width: 58px; padding: 4px 6px; margin: 0; }
+.sv-btns { display: flex; gap: 4px; }
+.sv-btns a.mini { text-decoration: none; color: inherit; }
+.view-body { padding: 16px 22px 22px; text-align: center; background: repeating-conic-gradient(#eef0f4 0 25%, #fff 0 50%) 0 0 / 16px 16px; }
+.view-body img { max-width: 100%; max-height: 70vh; filter: drop-shadow(0 4px 12px rgba(0,0,0,.2)); }
 .orig-box { background: #fff8ef !important; border-color: #f0d7b8; }
 .crop-box { margin-top: 10px; padding: 10px; border: 1.5px dashed var(--accent); border-radius: 12px; background: #fff; }
 .crop-box canvas { width: 100%; height: auto; display: block; border-radius: 8px; background: #222; cursor: grab; touch-action: none; margin-bottom: 8px; }

@@ -1,5 +1,5 @@
 /* ============================================================
- *  CDダビング工房 — app.js (v1.3.0)
+ *  CDダビング工房 — app.js (v1.5.0)
  *  ・GAS URL未設定時はブラウザ内「モック動作モード」で全機能を試せます
  *  ・GAS URL設定時はそのまま本番稼働（Code.gsと同じAPI仕様）
  * ============================================================ */
@@ -275,6 +275,17 @@
           toast('モックでは2MB超のファイルはこの画面を閉じるまでの一時保存です');
         }
         return { file: { fileId: id('F'), name: r.name, mimeType: r.mimeType, url, kind: r.kind, mock: true } };
+      },
+      async listLabels(r) {
+        const me = auth(r.token);
+        const labels = [];
+        db.projects.forEach(p => {
+          const mine = p.ownerId === me.id;
+          if (!mine && !canView(p, me.id)) return;
+          (p.data.labelFiles || []).forEach(f => labels.push(Object.assign({ projectId: p.id, projectTitle: p.title, isMine: mine, ownerName: uname(p.ownerId) }, f)));
+        });
+        labels.sort((a, b) => String(b.savedAt || '').localeCompare(String(a.savedAt || '')));
+        return { labels };
       },
       async geminiStatus() { return { configuredKeys: [] }; },
       async gemini() { throw new Error('モック動作中はGAS経由のAIは使えません（設定でAPIキーを入力してください）'); }
@@ -1927,7 +1938,8 @@
       if (saved && !saved.title) F('Title').value = p.title || '';
       $('#lbDriveBtn').disabled = !p?.isOwner;
       $('#lbAiBtn').disabled = !p;
-      renderSaved();
+      allLoaded = false;
+      if (scope === 'all') loadAllLabels(); else renderSaved();
       renderThumbs();
       schedule(0);
     }
@@ -1942,14 +1954,15 @@
       });
     }
     // data:/blob: はそのまま、Driveのリンクは GAS 経由で読み出して dataURL にする
-    async function loadByUrl(url) {
+    async function loadByUrl(url, projectId) {
       if (!url) return null;
       if (imgCache[url]) return imgCache[url];
       let src = url;
       if (!/^(data:|blob:)/.test(url)) {
         const fid = driveId(url);
-        if (!fid || !state.current?.id) return null;
-        const r = await api('getFileData', { projectId: state.current.id, fileId: fid });
+        const pid = projectId || state.current?.id;
+        if (!fid || !pid) return null;
+        const r = await api('getFileData', { projectId: pid, fileId: fid });
         src = `data:${r.mimeType || 'image/jpeg'};base64,${r.base64}`;
       }
       imgCache[url] = await loadImage(src);
@@ -2579,10 +2592,205 @@
     });
 
     /* ---------- Driveに保存 ---------- */
-    function renderSaved() {
-      const list = state.current?.data?.labelFiles || [];
-      $('#lbSavedList').innerHTML = list.map(f => `<li><span class="name">🏷️ ${esc(f.name)}</span><a href="${esc(f.url)}" target="_blank" rel="noopener">開く ↗</a></li>`).join('');
+    /* ---------- 保存したラベル（Drive／パソコン）を開いて選んで印刷 ---------- */
+    const KIND_NAME = { disc: '💿 盤面', front: '📘 ジャケット表', back: '📗 裏ジャケット' };
+    let localLabels = [];                 // パソコンから開いたラベル画像 {id,name,src,kind,local:true}
+    const selected = new Set();
+    const qtys = {};
+    function kindFromName(name) {
+      const n = String(name || '');
+      if (/盤面|disc/i.test(n)) return 'disc';
+      if (/裏|back/i.test(n)) return 'back';
+      if (/表|front|jacket/i.test(n)) return 'front';
+      return '';
     }
+    let scope = 'this';                   // 'this'：このCD ／ 'all'：Driveのすべてのラベル
+    let allLabels = [];
+    let allLoaded = false;
+    function savedItems() {
+      if (scope === 'all') {
+        return [...localLabels, ...allLabels.map(f => ({
+          id: 'a:' + f.projectId + ':' + (f.fileId || f.url), projectId: f.projectId, projectTitle: f.projectTitle,
+          ownerName: f.ownerName, isMine: f.isMine, name: f.name, src: f.url, url: f.url,
+          kind: f.kind || kindFromName(f.name), savedAt: f.savedAt || '', local: false
+        }))];
+      }
+      const pid = state.current?.id;
+      const drive = (state.current?.data?.labelFiles || []).map((f, i) => ({
+        id: 'a:' + pid + ':' + (f.fileId || f.url || i), idx: i, projectId: pid, projectTitle: state.current?.title,
+        isMine: !!state.current?.isOwner, name: f.name, src: f.url, kind: f.kind || kindFromName(f.name),
+        savedAt: f.savedAt || '', url: f.url, local: false
+      }));
+      return [...localLabels, ...drive.reverse()];
+    }
+    async function loadAllLabels() {
+      $('#lbSavedList').innerHTML = '<p class="hint">☁️ Googleドライブのラベルを読み込んでいます…</p>';
+      try {
+        const r = await api('listLabels');
+        allLabels = r.labels || []; allLoaded = true;
+      } catch (err) { toast(err.message, true); allLabels = []; }
+      renderSaved();
+    }
+    $$('input[name="lbScope"]').forEach(rb => rb.addEventListener('change', () => {
+      scope = rb.value;
+      if (scope === 'all' && !allLoaded) loadAllLabels(); else renderSaved();
+    }));
+    $('#lbScopeReload').addEventListener('click', () => { if (scope === 'all') loadAllLabels(); else renderSaved(); });
+    function thumbSrc(it) {
+      if (/^(data:|blob:)/.test(it.src)) return it.src;
+      const fid = driveId(it.src);
+      return fid ? `https://drive.google.com/thumbnail?id=${fid}&sz=w240` : '';
+    }
+    function renderSaved() {
+      const items = savedItems();
+      const box = $('#lbSavedList');
+      if (!items.length) {
+        box.innerHTML = scope === 'all'
+          ? '<p class="hint">Googleドライブに保存したラベルはまだありません。CDを開いて「☁️ Driveに保存」を押すと、ここに表示されます。</p>'
+          : '<p class="hint">このCDで保存したラベルはまだありません。「☁️ Driveに保存」で保存するか、「すべてのCD」に切り替えてください。</p>';
+      } else {
+        let lastGroup = null;
+        box.innerHTML = items.map(it => {
+          const g = it.local ? '__local' : it.projectId;
+          const head = (scope === 'all' && g !== lastGroup)
+            ? `<div class="sv-group">${it.local ? '🖥️ パソコンから開いたラベル' : `💿 ${esc(it.projectTitle || '（無題）')}${it.isMine ? '' : `<small>（${esc(it.ownerName || '')}さんから共有）</small>`}`}</div>` : '';
+          lastGroup = g;
+          return head + `
+          <div class="saved-item ${selected.has(it.id) ? 'on' : ''}">
+            <label class="sv-check"><input type="checkbox" data-sv="${esc(it.id)}" ${selected.has(it.id) ? 'checked' : ''}>
+              <img class="sv-th ${it.kind === 'disc' ? 'round' : ''}" src="${esc(thumbSrc(it))}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"></label>
+            <div class="sv-meta">
+              <b>${KIND_NAME[it.kind] || '🏷️ ラベル'}</b>${it.local ? ' <span class="tag">パソコン</span>' : ''}
+              <small title="${esc(it.name)}">${esc(it.name)}</small>
+              ${it.savedAt ? `<small>${esc(fmtDate(it.savedAt))} 保存</small>` : ''}
+            </div>
+            <label class="sv-qty">枚数<input type="number" min="1" max="20" value="${qtys[it.id] || 1}" data-qty="${esc(it.id)}"></label>
+            <div class="sv-btns">
+              <button type="button" class="mini" data-svview="${esc(it.id)}" title="大きく表示">🔍</button>
+              ${it.url ? `<a class="mini" href="${esc(it.url)}" target="_blank" rel="noopener" title="Driveで開く">↗</a>` : ''}
+              ${(it.local || (scope === 'this' && state.current?.isOwner)) ? `<button type="button" class="mini" data-svdel="${esc(it.id)}" title="一覧から外す">✕</button>` : ''}
+            </div>
+          </div>`;
+        }).join('');
+      }
+      updateSelCount();
+    }
+    function updateSelCount() {
+      const items = savedItems().filter(it => selected.has(it.id));
+      const n = items.reduce((a, it) => a + (qtys[it.id] || 1), 0);
+      $('#lbSavedCount').textContent = items.length ? `${items.length}種類・${n}枚を選択中` : '';
+      $('#lbSavedPrint').disabled = !items.length;
+    }
+    $('#lbSavedList').addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.dataset.sv) { t.checked ? selected.add(t.dataset.sv) : selected.delete(t.dataset.sv); t.closest('.saved-item').classList.toggle('on', t.checked); updateSelCount(); }
+      if (t.dataset.qty) { qtys[t.dataset.qty] = Math.max(1, Math.min(20, Number(t.value) || 1)); updateSelCount(); }
+    });
+    $('#lbSavedList').addEventListener('click', async (e) => {
+      const v = e.target.closest('[data-svview]'), d = e.target.closest('[data-svdel]');
+      const items = savedItems();
+      if (v) {
+        const it = items.find(x => x.id === v.dataset.svview); if (!it) return;
+        loading(true, '画像を開いています…');
+        try {
+          const im = await loadByUrl(it.src, it.projectId);
+          $('#lbViewTitle').textContent = `${KIND_NAME[it.kind] || 'ラベル'}　${it.name}`;
+          $('#lbViewImg').src = im.src;
+          $('#lbViewInfo').textContent = `大きさ：${Math.round(im.width / S)}×${Math.round(im.height / S)}mm（${im.width}×${im.height}px）`;
+          $('#lbViewDialog').showModal();
+        } catch (err) { toast(err.message, true); }
+        finally { loading(false); }
+      }
+      if (d) {
+        const it = items.find(x => x.id === d.dataset.svdel); if (!it) return;
+        if (it.local) { localLabels = localLabels.filter(x => x.id !== it.id); selected.delete(it.id); renderSaved(); return; }
+        if (!confirm(`「${it.name}」を一覧から外しますか？\n（Google Drive上のファイルは削除されません）`)) return;
+        state.current.data.labelFiles.splice(it.idx, 1);
+        selected.delete(it.id);
+        await saveCurrent(true);
+        renderSaved();
+      }
+    });
+    $('#lbSavedAll').addEventListener('click', () => { savedItems().forEach(it => selected.add(it.id)); renderSaved(); });
+    $('#lbSavedNone').addEventListener('click', () => { selected.clear(); renderSaved(); });
+
+    // パソコンのラベル画像（PNG保存したもの等）を開く
+    $('#lbOpenPng').addEventListener('change', async (e) => {
+      const files = Array.from(e.target.files || []); e.target.value = '';
+      for (const file of files) {
+        try {
+          const src = await readFileAsDataUrl(file);
+          const im = await loadImage(src);
+          let kind = kindFromName(file.name);
+          if (!kind) {
+            const ratio = im.width / im.height;
+            if (Math.abs(ratio - 151 / 118) < 0.05) kind = 'back';
+            else if (Math.abs(ratio - 1) < 0.03) {
+              // 四隅が透明なら盤面（円形）
+              const cv = document.createElement('canvas'); cv.width = 4; cv.height = 4;
+              const cx = cv.getContext('2d'); cx.drawImage(im, 0, 0, 4, 4);
+              kind = cx.getImageData(0, 0, 1, 1).data[3] < 40 ? 'disc' : 'front';
+            } else kind = 'front';
+          }
+          const it = { id: 'l:' + Date.now() + Math.random().toString(36).slice(2, 6), name: file.name, src, kind, local: true };
+          imgCache[src] = im;
+          localLabels.push(it); selected.add(it.id);
+        } catch (err) { toast(`「${file.name}」：${err.message}`, true); }
+      }
+      renderSaved();
+      if (files.length) toast(`${files.length}個のラベル画像を開いて選択しました`);
+    });
+
+    $('#lbSavedPrint').addEventListener('click', async () => {
+      const items = savedItems().filter(it => selected.has(it.id));
+      if (!items.length) return toast('印刷するラベルを選んでください', true);
+      loading(true, '印刷の準備をしています…（画像を読み込み中）');
+      try {
+        const list = [];
+        for (const it of items) {
+          const im = await loadByUrl(it.src, it.projectId);
+          let w = im.width / S, h = im.height / S;
+          // 規格サイズに丸める（PNGの画素数からの誤差を吸収）
+          if (it.kind === 'disc') { const d = [116, 118, 120].reduce((a, b) => Math.abs(b - w) < Math.abs(a - w) ? b : a); w = h = d; }
+          if (it.kind === 'front') { w = h = 120; }
+          if (it.kind === 'back') { w = 151; h = 118; }
+          for (let q = 0; q < (qtys[it.id] || 1); q++) list.push({ src: im.src, kind: it.kind || 'front', w, h });
+        }
+        await printItems(list, readForm());
+      } catch (err) { loading(false); toast(err.message, true); }
+    });
+
+    /* ---------- A4 実寸印刷（共通） ---------- */
+    async function printItems(list, o) {
+      const tag = (src, x, y, w, h) => `<img src="${src}" style="left:${x}mm;top:${y}mm;width:${w}mm;height:${h}mm">`;
+      const pages = [];
+      // 盤面：1ページに「面数」ずつ
+      const discs = list.filter(x => x.kind === 'disc');
+      const centers = o.faces === 2 ? [148.5 - o.gap / 2, 148.5 + o.gap / 2] : [148.5];
+      for (let i = 0; i < discs.length; i += centers.length) {
+        pages.push(discs.slice(i, i + centers.length).map((d, k) =>
+          tag(d.src, 105 + o.offX - d.w / 2, centers[k] + o.offY - d.h / 2, d.w, d.h)).join(''));
+      }
+      // ジャケット表・裏：1ページに上下2つ
+      const others = list.filter(x => x.kind !== 'disc');
+      const slotsY = [12, 150];
+      for (let i = 0; i < others.length; i += 2) {
+        pages.push(others.slice(i, i + 2).map((it, k) =>
+          tag(it.src, (210 - it.w) / 2 + o.offX, slotsY[k] + o.offY, it.w, it.h)).join(''));
+      }
+      if (!pages.length) throw new Error('印刷するものがありません');
+      const area = $('#printArea');
+      area.innerHTML = pages.map(p => `<div class="print-page">${p}</div>`).join('');
+      await Promise.all($$('img', area).map(i => i.decode().catch(() => {})));
+      loading(false);
+      toast(`A4 ${pages.length}ページを印刷します（倍率100%・余白なしで）`);
+      document.body.classList.add('printing');
+      const done = () => { document.body.classList.remove('printing'); area.innerHTML = ''; window.removeEventListener('afterprint', done); };
+      window.addEventListener('afterprint', done);
+      window.print();
+      setTimeout(() => { if (document.body.classList.contains('printing')) done(); }, 60000);
+    }
+
     $('#lbDriveBtn').addEventListener('click', async () => {
       if (!state.current?.isOwner) return toast('Driveに保存できるのは作成者のみです', true);
       loading(true, 'ラベル画像をDriveへ保存しています…');
@@ -2591,51 +2799,36 @@
         await render();
         state.current.data.labelFiles = state.current.data.labelFiles || [];
         const stamp = today().replace(/\./g, '');
+        const savedAt = new Date().toISOString();
         for (const [k, name] of [['disc', '盤面'], ['front', 'ジャケット表'], ['back', '裏ジャケット']]) {
           const blob = await canvasBlob(lastCanvas[k]);
           const base64 = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(blob); });
-          const r = await api('uploadFile', { projectId: state.current.id, kind: 'other', name: `ラベル_${name}_${baseName()}_${stamp}.png`, mimeType: 'image/png', base64 });
-          state.current.data.labelFiles.push({ name: r.file.name, url: r.file.url, fileId: r.file.fileId });
+          const r = await api('uploadFile', { projectId: state.current.id, kind: 'label', name: `ラベル_${name}_${baseName()}_${stamp}.png`, mimeType: 'image/png', base64 });
+          state.current.data.labelFiles.push({ name: r.file.name, url: r.file.url, fileId: r.file.fileId, kind: k, savedAt });
         }
         await uploadOriginals();
         await saveSettings(true);
-        renderSaved(); renderThumbs();
-        toast('ラベル画像3枚と設定をDriveに保存しました');
+        allLoaded = false;
+        if (scope === 'all') await loadAllLabels(); else renderSaved();
+        renderThumbs();
+        toast('ラベル画像3枚をGoogleドライブの「ラベル」フォルダに保存しました（下の一覧から選んで印刷できます）');
       } catch (err) { toast(err.message, true); }
       finally { loading(false); }
     });
 
-    /* ---------- A4 実寸印刷 ---------- */
+    /* ---------- 今のデザインを印刷 ---------- */
     $('#lbPrintBtn').addEventListener('click', async () => {
       const pr = { disc: F('PrDisc').checked, front: F('PrFront').checked, back: F('PrBack').checked };
       if (!pr.disc && !pr.front && !pr.back) return toast('印刷するものを選んでください', true);
       loading(true, '印刷の準備をしています…');
       try {
         const o = await render();
-        const url = (k) => lastCanvas[k].toDataURL('image/png');
-        const img = (src, x, y, w, h) => `<img src="${src}" style="left:${x}mm;top:${y}mm;width:${w}mm;height:${h}mm">`;
-        let html = '';
-        if (pr.disc) {
-          const d = o.outer, src = url('disc');
-          const cx = 105 + o.offX;
-          const centers = o.faces === 2 ? [148.5 - o.gap / 2, 148.5 + o.gap / 2] : [148.5];
-          html += `<div class="print-page">${centers.map(cy => img(src, cx - d / 2, cy + o.offY - d / 2, d, d)).join('')}</div>`;
-        }
-        if (pr.front || pr.back) {
-          html += `<div class="print-page">` +
-            (pr.front ? img(url('front'), 45 + o.offX, 12 + o.offY, 120, 120) : '') +
-            (pr.back ? img(url('back'), 29.5 + o.offX, 150 + o.offY, 151, 118) : '') + `</div>`;
-        }
-        const area = $('#printArea');
-        area.innerHTML = html;
-        await Promise.all($$('img', area).map(i => i.decode().catch(() => {})));
+        const list = [];
+        if (pr.disc) { const src = lastCanvas.disc.toDataURL('image/png'); for (let i = 0; i < o.faces; i++) list.push({ src, kind: 'disc', w: o.outer, h: o.outer }); }
+        if (pr.front) list.push({ src: lastCanvas.front.toDataURL('image/png'), kind: 'front', w: 120, h: 120 });
+        if (pr.back) list.push({ src: lastCanvas.back.toDataURL('image/png'), kind: 'back', w: 151, h: 118 });
         saveSettings(true);
-        loading(false);
-        document.body.classList.add('printing');
-        const done = () => { document.body.classList.remove('printing'); area.innerHTML = ''; window.removeEventListener('afterprint', done); };
-        window.addEventListener('afterprint', done);
-        window.print();
-        setTimeout(() => { if (document.body.classList.contains('printing')) done(); }, 60000);
+        await printItems(list, o);
       } catch (err) { loading(false); toast(err.message, true); }
     });
 

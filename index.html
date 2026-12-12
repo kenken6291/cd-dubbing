@@ -16,7 +16,7 @@
       <span class="disc" aria-hidden="true"></span>
       <div>
         <h1 id="appTitle">CDダビング工房</h1>
-        <small class="version" id="appVersion">v1.3.0</small>
+        <small class="version" id="appVersion">v1.5.0</small>
       </div>
       <span id="modeBadge" class="badge badge-mock" hidden>モック動作中</span>
     </div>
@@ -541,9 +541,28 @@
             <div class="btn-row">
               <button type="button" class="btn btn-primary" id="lbPrintBtn">🖨️ 印刷する（A4・実寸）</button>
               <button type="button" class="btn btn-ghost" id="lbPngBtn">💾 画像で保存（PNG）</button>
-              <button type="button" class="btn btn-accent" id="lbDriveBtn">☁️ Driveに保存</button>
+              <button type="button" class="btn btn-accent" id="lbDriveBtn">☁️ Googleドライブに保存</button>
             </div>
-            <ul id="lbSavedList" class="file-list"></ul>
+
+            <fieldset class="saved-box">
+              <legend>📂 保存したラベルを開いて印刷</legend>
+              <div class="scope-row">
+                <label class="check small"><input type="radio" name="lbScope" value="this" checked> このCDのラベル</label>
+                <label class="check small"><input type="radio" name="lbScope" value="all"> ☁️ Googleドライブのすべてのラベル</label>
+                <button type="button" class="mini" id="lbScopeReload" title="最新の状態に更新">↻ 更新</button>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-ghost btn-sm" id="lbSavedAll">すべて選択</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="lbSavedNone">選択を解除</button>
+                <label class="btn btn-ghost btn-sm file-btn">🖼️ パソコンのラベル画像を開く<input type="file" id="lbOpenPng" accept="image/png,image/jpeg" multiple hidden></label>
+              </div>
+              <div id="lbSavedList" class="saved-list"></div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary" id="lbSavedPrint" disabled>🖨️ 選んだラベルを印刷</button>
+                <span class="hint" id="lbSavedCount"></span>
+              </div>
+              <p class="hint">チェックを入れたラベルを、枚数分だけA4に並べて印刷します（盤面は「1枚の面数」ずつ、ジャケットは上下2つずつ）。位置は上の「印刷の設定」のずれ補正が使われます。</p>
+            </fieldset>
           </div>
 
           <!-- プレビュー -->
@@ -592,7 +611,7 @@
   </main>
 
   <footer class="app-footer">
-    <span id="footerVersion">CDダビング工房 v1.3.0</span>
+    <span id="footerVersion">CDダビング工房 v1.5.0</span>
     <span>私的利用の範囲でご利用ください。著作権・原盤権を守りましょう。</span>
   </footer>
 
@@ -614,6 +633,18 @@
       <ol class="steps"></ol>
     </div>
   </template>
+
+  <!-- ========== ラベル拡大表示 ========== -->
+  <dialog id="lbViewDialog" class="modal">
+    <div class="modal-head">
+      <h2 id="lbViewTitle">ラベル</h2>
+      <button class="icon-btn" data-close>✕</button>
+    </div>
+    <div class="view-body">
+      <img id="lbViewImg" alt="">
+      <p class="hint" id="lbViewInfo"></p>
+    </div>
+  </dialog>
 
   <!-- ========== 設定モーダル ========== -->
   <dialog id="settingsDialog" class="modal">

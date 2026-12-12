@@ -1,7 +1,7 @@
 /**
  * ============================================================
  *  CDダビング工房 — Google Apps Script バックエンド (Code.gs)
- *  Version: 1.3.0
+ *  Version: 1.5.0
  * ------------------------------------------------------------
  *  ・スプレッドシートをDB代わりに使用（初回アクセスでシート自動作成）
  *  ・Google Driveへ音声/ジャケット/Earth Studio動画を保存
@@ -20,7 +20,7 @@
  * ============================================================
  */
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.5.0';
 const SESSION_HOURS = 24 * 7;          // ログイン保持期間
 const MAX_LOGIN_FAIL = 5;              // ロックまでの失敗回数
 const LOCK_MINUTES = 15;               // ロック時間
@@ -277,10 +277,18 @@ const ACTIONS = {
     const me = auth_(r);
     ownedRow_(r.projectId, me.id);
     if (!r.base64) throw new Error('ファイルデータがありません');
-    const kind = ['audio', 'jacket', 'video', 'other'].indexOf(r.kind) >= 0 ? r.kind : 'other';
+    const kind = ['audio', 'jacket', 'video', 'label', 'other'].indexOf(r.kind) >= 0 ? r.kind : 'other';
     const bytes = Utilities.base64Decode(r.base64);
     const blob = Utilities.newBlob(bytes, r.mimeType || 'application/octet-stream', String(r.name || 'file').slice(0, 150));
-    const folder = getSubFolder_(getSubFolder_(getFolder_(), r.projectId), kind);
+    let folder;
+    if (kind === 'label') {
+      // ラベルは Drive で探しやすいよう「ラベル/CDタイトル_ID」にまとめる
+      const prow = findRow_('Projects', 'id', r.projectId);
+      const title = String(prow ? prow.obj.title : '').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40) || 'CD';
+      folder = getSubFolder_(getSubFolder_(getFolder_(), 'ラベル'), title + '_' + r.projectId);
+    } else {
+      folder = getSubFolder_(getSubFolder_(getFolder_(), r.projectId), kind);
+    }
     const file = folder.createFile(blob);
     if (prop_('FILE_LINK_SHARING') !== 'false') {
       try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { /* 組織ポリシーで不可の場合 */ }
@@ -310,6 +318,28 @@ const ACTIONS = {
     const blob = file.getBlob();
     log_(me.id, 'getFileData', r.projectId + ':' + fid);
     return { name: file.getName(), mimeType: blob.getContentType(), base64: Utilities.base64Encode(blob.getBytes()) };
+  },
+
+  /* ---------- Driveに保存したラベルの一覧（自分のCD＋共有されたCD） ---------- */
+  listLabels: (r) => {
+    const me = auth_(r);
+    const users = userMap_();
+    const perms = readAll_('Permissions');
+    const items = [];
+    readAll_('Projects').forEach(p => {
+      const mine = p.ownerId === me.id;
+      const shared = !mine && p.visibility === 'shared' && perms.some(x => x.projectId === p.id && x.userId === me.id);
+      if (!mine && !shared) return;
+      let d = {};
+      try { d = JSON.parse(p.data || '{}'); } catch (e) {}
+      (d.labelFiles || []).forEach(f => items.push({
+        projectId: p.id, projectTitle: p.title, isMine: mine,
+        ownerName: users[p.ownerId] ? users[p.ownerId].name : '',
+        name: f.name, url: f.url, fileId: f.fileId, kind: f.kind || '', savedAt: f.savedAt || ''
+      }));
+    });
+    items.sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)));
+    return { labels: items };
   },
 
   /* ---------- Gemini プロキシ（キー自動フォールバック） ---------- */
