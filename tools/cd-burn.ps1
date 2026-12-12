@@ -1,6 +1,6 @@
 ﻿<#
   ============================================================
-   CDダビング工房 — Windows用 音楽CD書き込みツール (cd-burn.ps1) v1.1.0
+   CDダビング工房 — Windows用 音楽CD書き込みツール (cd-burn.ps1) v1.1.1
   ------------------------------------------------------------
    ・Windows標準の書き込み機能（IMAPI2）だけで動作します（追加インストール不要）
    ・フォルダ内の WAV（44.1kHz / 16bit / ステレオ）をファイル名順に
@@ -199,23 +199,36 @@ try {
   $rec = $r.Recorder
   Say "使用するドライブ：$($r.Name)" 'Cyan'
 
+  $failed = $false
+  $done = 0
   for ($copy = 1; $copy -le $Copies; $copy++) {
     $fmt = Wait-BlankMedia $rec $copy $Copies
-    if (-not $fmt) { Say '中止しました。'; break }
+    if (-not $fmt) { Say '中止しました。'; $failed = $true; break }
 
-    $free = [int64]$fmt.FreeSectorsOnMedia
     $need = $totalSectors + 150 * $tracks.Count   # 曲間（2秒）を含めた概算
-    if ($need -gt $free) {
-      Say ("容量が足りません（必要 {0} / 空き {1}）。曲を減らすか、80分のCD-Rをお使いください。" -f (Format-Time $need), (Format-Time $free)) 'Red'
-      break
-    }
 
     Say ''
-    Say ("[{0}/{1}枚目] 書き込みを開始します。終わるまでドライブに触れないでください…" -f $copy, $Copies) 'Yellow'
+    Say ("[{0}/{1}枚目] 書き込みの準備をしています…" -f $copy, $Copies) 'Yellow'
     $rec.AcquireExclusiveAccess($true, 'CDDubbingKobo')
     try {
       $fmt.DoNotFinalizeMedia = $false
-      $fmt.PrepareMedia()
+      $fmt.PrepareMedia()   # ※ 空き容量は PrepareMedia の後でないと正しく取得できない
+
+      $free = 0
+      try { $free = [int64]$fmt.FreeSectorsOnMedia } catch { $free = 0 }
+      if ($free -gt 0) {
+        Say ("  CD-Rの空き：{0}　必要：{1}" -f (Format-Time $free), (Format-Time $need))
+        if ($need -gt $free) {
+          try { $fmt.ReleaseMedia() } catch {}
+          Say ("容量が足りません（必要 {0} / 空き {1}）。曲を減らすか、80分のCD-Rをお使いください。" -f (Format-Time $need), (Format-Time $free)) 'Red'
+          $failed = $true
+          break
+        }
+      } else {
+        Say '  （空き容量を取得できなかったため、確認を省略して書き込みます）' 'DarkYellow'
+      }
+
+      Say '  書き込みを開始します。終わるまでドライブに触れないでください…' 'Yellow'
       foreach ($t in $tracks) {
         Write-Host ("  書き込み中 {0,2}/{1}：{2} …" -f $t.No, $tracks.Count, $t.Name) -NoNewline
         $stream = [CddStream]::Open($t.Raw)
@@ -232,11 +245,17 @@ try {
     } finally {
       try { $rec.ReleaseExclusiveAccess() } catch {}
     }
+    $done++
     Say ("✅ {0}/{1}枚目が完成しました！" -f $copy, $Copies) 'Green'
     try { $rec.EjectMedia() } catch {}
   }
   Say ''
-  Say 'すべて終わりました。CDプレーヤーで再生を確認してください。' 'Cyan'
+  if ($failed -or $done -lt $Copies) {
+    Say ("{0}枚中 {1}枚を作成しました。" -f $Copies, $done) 'Yellow'
+    try { $rec.EjectMedia() } catch {}
+    Pause-Exit 1
+  }
+  Say ("すべて終わりました（{0}枚）。CDプレーヤーで再生を確認してください。" -f $done) 'Cyan'
   Pause-Exit 0
 } catch {
   Say ''
