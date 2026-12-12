@@ -16,7 +16,7 @@
       <span class="disc" aria-hidden="true"></span>
       <div>
         <h1 id="appTitle">CDダビング工房</h1>
-        <small class="version" id="appVersion">v1.2.0</small>
+        <small class="version" id="appVersion">v1.3.0</small>
       </div>
       <span id="modeBadge" class="badge badge-mock" hidden>モック動作中</span>
     </div>
@@ -407,6 +407,50 @@
         <div class="label-layout">
           <!-- 設定 -->
           <div class="label-form">
+            <fieldset class="orig-box">
+              <legend>📷 元のCD・元写真から作る</legend>
+              <p class="hint">元のCDの<b>盤面（ラベル面）を真上から撮った写真</b>や、<b>ジャケット・歌詞カードなどの元写真</b>を取り込むと、そのまま使ったり、写っている曲名をAIで読み取ったりできます。</p>
+              <div class="btn-row">
+                <label class="btn btn-primary btn-sm file-btn">💿 元のCDラベルの写真<input type="file" id="lbOrigDiscFile" accept="image/*" capture="environment" hidden></label>
+                <label class="btn btn-ghost btn-sm file-btn">🖼️ 元写真（ジャケット等）<input type="file" id="lbFile" accept="image/*" hidden></label>
+              </div>
+
+              <!-- 盤面の切り抜き -->
+              <div id="lbCropBox" class="crop-box" hidden>
+                <p class="mini-label">① 円の位置を合わせる（写真をドラッグで移動・ホイールで拡大縮小）</p>
+                <canvas id="lbCropCanvas"></canvas>
+                <div class="grid-2">
+                  <label>大きさ<input type="range" id="lbCropSize" min="10" max="120" value="90"></label>
+                  <label>縦横の比率（斜めから撮った時）<input type="range" id="lbCropAspect" min="60" max="140" value="100"></label>
+                  <label>回転<input type="range" id="lbCropRot" min="-180" max="180" value="0"></label>
+                  <label>明るさ<input type="range" id="lbCropBright" min="50" max="160" value="100"></label>
+                  <label>コントラスト<input type="range" id="lbCropContrast" min="50" max="160" value="100"></label>
+                  <label>鮮やかさ<input type="range" id="lbCropSat" min="0" max="200" value="100"></label>
+                </div>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-accent btn-sm" id="lbCropAiBtn">✨ AIで円を見つける＋文字を読む</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="lbCropResetBtn">↺ 中央に戻す</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="lbCropOkBtn">✅ この範囲で盤面ラベルにする</button>
+                </div>
+              </div>
+
+              <div class="orig-thumbs" id="lbOrigThumbs"></div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-ghost btn-sm" id="lbReadPhotoBtn" hidden>✨ 元写真の文字（曲名など）をAIで読み取る</button>
+              </div>
+
+              <!-- AI読み取り結果 -->
+              <div id="lbReadBox" class="read-box" hidden>
+                <p class="mini-label">🔎 読み取った文字</p>
+                <div id="lbReadResult"></div>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-primary btn-sm" id="lbReadApplyLabel">ラベルの文字に反映</button>
+                  <button type="button" class="btn btn-accent btn-sm" id="lbReadApplyTracks">曲目リストに反映（曲名を上書き）</button>
+                </div>
+                <p class="hint">※ AIの読み取りは間違えることがあります。反映後に確認・修正してください。</p>
+              </div>
+            </fieldset>
+
             <fieldset>
               <legend>✏️ 文字</legend>
               <label>タイトル<input type="text" id="lbTitle" maxlength="60"></label>
@@ -446,17 +490,25 @@
                 <label>文字色<input type="color" id="lbText"></label>
               </div>
               <div class="grid-2">
-                <label>背景
+                <label>ジャケットの背景
                   <select id="lbBg">
                     <option value="gradient">グラデーション</option>
                     <option value="solid">単色（色1）</option>
                     <option value="jacket">ジャケット画像</option>
-                    <option value="file">パソコンの画像</option>
+                    <option value="file">元写真（取り込んだ写真）</option>
                   </select>
                 </label>
                 <label>画像の暗さ（文字を読みやすく）<input type="range" id="lbDim" min="0" max="70" value="25"></label>
               </div>
-              <label class="btn btn-ghost btn-sm file-btn" id="lbFileBtn" hidden>🖼️ 画像を選ぶ<input type="file" id="lbFile" accept="image/*" hidden></label>
+              <div class="grid-2">
+                <label>盤面の背景
+                  <select id="lbDiscBg">
+                    <option value="same">ジャケットと同じ</option>
+                    <option value="original">元のCDラベル写真</option>
+                  </select>
+                </label>
+                <label class="check small" style="margin-top:28px"><input type="checkbox" id="lbDiscNoText"> 盤面に文字を重ねない</label>
+              </div>
               <label class="check small"><input type="checkbox" id="lbTracks" checked> 盤面に曲目を入れる</label>
             </fieldset>
 
@@ -540,7 +592,7 @@
   </main>
 
   <footer class="app-footer">
-    <span id="footerVersion">CDダビング工房 v1.2.0</span>
+    <span id="footerVersion">CDダビング工房 v1.3.0</span>
     <span>私的利用の範囲でご利用ください。著作権・原盤権を守りましょう。</span>
   </footer>
 

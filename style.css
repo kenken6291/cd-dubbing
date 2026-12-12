@@ -319,6 +319,18 @@ th { font-size: .8rem; color: var(--sub); }
 .check-row { display: flex; gap: 16px; flex-wrap: wrap; }
 input[type=range] { width: 100%; margin-top: 10px; accent-color: var(--primary); }
 #printArea { display: none; }
+.orig-box { background: #fff8ef !important; border-color: #f0d7b8; }
+.crop-box { margin-top: 10px; padding: 10px; border: 1.5px dashed var(--accent); border-radius: 12px; background: #fff; }
+.crop-box canvas { width: 100%; height: auto; display: block; border-radius: 8px; background: #222; cursor: grab; touch-action: none; margin-bottom: 8px; }
+.crop-box canvas:active { cursor: grabbing; }
+.crop-box label { font-size: .8rem; margin-bottom: 4px; }
+.orig-thumbs { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.orig-thumbs figure { margin: 0; text-align: center; font-size: .75rem; color: var(--sub); }
+.orig-thumbs img { width: 96px; height: 96px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); display: block; margin-bottom: 2px; }
+.orig-thumbs img.round { border-radius: 50%; }
+.read-box { margin-top: 10px; padding: 10px 12px; border: 1.5px solid #efcdb5; border-radius: 12px; background: #fff; }
+.read-box ol { margin: 4px 0; padding-left: 1.6em; font-size: .88rem; max-height: 220px; overflow: auto; }
+.read-box .kv { font-size: .9rem; margin: 2px 0; }
 @media (max-width: 960px) {
   .label-layout { grid-template-columns: 1fr; }
   .label-preview { position: static; }

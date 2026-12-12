@@ -1,7 +1,7 @@
 /**
  * ============================================================
  *  CDダビング工房 — Google Apps Script バックエンド (Code.gs)
- *  Version: 1.2.0
+ *  Version: 1.3.0
  * ------------------------------------------------------------
  *  ・スプレッドシートをDB代わりに使用（初回アクセスでシート自動作成）
  *  ・Google Driveへ音声/ジャケット/Earth Studio動画を保存
@@ -20,7 +20,7 @@
  * ============================================================
  */
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const SESSION_HOURS = 24 * 7;          // ログイン保持期間
 const MAX_LOGIN_FAIL = 5;              // ロックまでの失敗回数
 const LOCK_MINUTES = 15;               // ロック時間
@@ -289,7 +289,7 @@ const ACTIONS = {
     return { file: { fileId: file.getId(), name: file.getName(), mimeType: blob.getContentType(), url: file.getUrl(), kind } };
   },
 
-  /* ---------- Drive音源・ジャケット画像の読み出し（CD作成・ラベル作成用） ----------
+  /* ---------- Drive上のファイル読み出し（CD作成・ラベル作成用） ----------
    * 閲覧権限のあるCDに「登録されている音源」だけを返す（任意ファイルの読み出しは不可） */
   getFileData: (r) => {
     const me = auth_(r);
@@ -300,9 +300,9 @@ const ACTIONS = {
     try { d = JSON.parse(row.obj.data || '{}'); } catch (e) {}
     const fid = String(r.fileId || '');
     if (!/^[\w-]{10,}$/.test(fid)) throw new Error('ファイルIDが不正です');
-    const listed = (d.audioFiles || []).some(a => a.fileId === fid || String(a.url || '').indexOf(fid) >= 0) ||
-                   String(d.jacketUrl || '').indexOf(fid) >= 0;   // ラベル作成用：ジャケット画像
-    if (!listed) throw new Error('このCDに登録された音源・ジャケットではありません');
+    // このCDのデータ（音源・ジャケット・ラベル用の元写真など）に登録されているファイルだけ許可
+    const listed = String(row.obj.data || '').indexOf(fid) >= 0;
+    if (!listed) throw new Error('このCDに登録されたファイルではありません');
     let file;
     try { file = DriveApp.getFileById(fid); }
     catch (e) { throw new Error('Driveのファイルを開けません（共有設定を確認してください）'); }

@@ -1,5 +1,5 @@
 /* ============================================================
- *  CDダビング工房 — app.js (v1.2.0)
+ *  CDダビング工房 — app.js (v1.3.0)
  *  ・GAS URL未設定時はブラウザ内「モック動作モード」で全機能を試せます
  *  ・GAS URL設定時はそのまま本番稼働（Code.gsと同じAPI仕様）
  * ============================================================ */
@@ -1860,7 +1860,9 @@
       { name: 'モノクロ',   c1: '#ffffff', c2: '#cfcfcf', text: '#111111' }
     ];
     const F = (id) => $('#lb' + id);
-    let fileImageUrl = '';                // パソコンから選んだ画像（dataURL）
+    let fileImageUrl = '';                // 取り込んだ元写真（dataURL・未保存）
+    let origDiscUrl = '';                 // 切り抜いた元のCDラベル（dataURL・未保存）
+    let origDiscRaw = '';                 // 元のCDラベル写真（切り抜き前）
     const imgCache = {};
     let renderTimer = null;
     let lastCanvas = {};
@@ -1874,6 +1876,9 @@
         c1: F('C1').value, c2: F('C2').value, text: F('Text').value,
         bg: F('Bg').value, dim: Number(F('Dim').value) / 100,
         tracksOnDisc: F('Tracks').checked,
+        discBg: F('DiscBg').value, discNoText: F('DiscNoText').checked,
+        origDiscDrive: state.current?.data?.label?.origDiscDrive || '',
+        origPhotoDrive: state.current?.data?.label?.origPhotoDrive || '',
         outer: Number(F('Outer').value), hole: Number(F('Hole').value),
         faces: Number(F('Faces').value),
         offX: Number(F('OffX').value) || 0, offY: Number(F('OffY').value) || 0, gap: Number(F('Gap').value) || 137
@@ -1885,8 +1890,8 @@
       set('Template', o.template); set('Font', o.font); set('C1', o.c1); set('C2', o.c2); set('Text', o.text);
       set('Bg', o.bg); if (o.dim !== undefined) F('Dim').value = Math.round(o.dim * 100);
       if (o.tracksOnDisc !== undefined) F('Tracks').checked = !!o.tracksOnDisc;
+      set('DiscBg', o.discBg); if (o.discNoText !== undefined) F('DiscNoText').checked = !!o.discNoText;
       set('Outer', o.outer); set('Hole', o.hole); set('Faces', o.faces); set('OffX', o.offX); set('OffY', o.offY); set('Gap', o.gap);
-      F('FileBtn').hidden = F('Bg').value !== 'file';
     }
     function today() { const d = new Date(); return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`; }
     function defaultsFromProject() {
@@ -1908,8 +1913,14 @@
       return sec ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : '';
     }
 
+    let openedId = null;
     function open() {
       const p = state.current;
+      const pid = p ? (p.id || 'new') : null;
+      if (pid !== openedId) {           // 別のCDに切り替えたら、取り込み中の写真はリセット
+        openedId = pid; fileImageUrl = ''; origDiscUrl = ''; origDiscRaw = ''; crop.img = null;
+        F('CropBox').hidden = true; F('ReadBox').hidden = true;
+      }
       F('Target').textContent = p ? `💿 ${p.title || '（無題）'}${p.isOwner ? '' : `（${p.ownerName}さんから共有）`}` : '（未選択）— 「ダビング依頼」タブでCDを開いてください';
       const saved = p?.data?.label;
       writeForm(Object.assign(defaultsFromProject(), saved || {}));
@@ -1917,6 +1928,7 @@
       $('#lbDriveBtn').disabled = !p?.isOwner;
       $('#lbAiBtn').disabled = !p;
       renderSaved();
+      renderThumbs();
       schedule(0);
     }
 
@@ -1929,27 +1941,34 @@
         im.src = src;
       });
     }
+    // data:/blob: はそのまま、Driveのリンクは GAS 経由で読み出して dataURL にする
+    async function loadByUrl(url) {
+      if (!url) return null;
+      if (imgCache[url]) return imgCache[url];
+      let src = url;
+      if (!/^(data:|blob:)/.test(url)) {
+        const fid = driveId(url);
+        if (!fid || !state.current?.id) return null;
+        const r = await api('getFileData', { projectId: state.current.id, fileId: fid });
+        src = `data:${r.mimeType || 'image/jpeg'};base64,${r.base64}`;
+      }
+      imgCache[url] = await loadImage(src);
+      return imgCache[url];
+    }
+    const photoUrl = (o) => fileImageUrl || o.origPhotoDrive || '';
+    const discUrl = (o) => origDiscUrl || o.origDiscDrive || '';
     async function getBgImage(o) {
       try {
-        if (o.bg === 'file') return fileImageUrl ? (imgCache[fileImageUrl] ||= await loadImage(fileImageUrl)) : null;
-        if (o.bg === 'jacket') {
-          const url = state.current?.data?.jacketUrl || '';
-          if (!url) return null;
-          if (imgCache[url]) return imgCache[url];
-          let src = url;
-          if (!/^(data:|blob:)/.test(url)) {
-            const fid = driveId(url);
-            if (!fid || !state.current?.id) return null;
-            const r = await api('getFileData', { projectId: state.current.id, fileId: fid });
-            src = `data:${r.mimeType || 'image/jpeg'};base64,${r.base64}`;
-          }
-          imgCache[url] = await loadImage(src);
-          return imgCache[url];
-        }
+        if (o.bg === 'file') return await loadByUrl(photoUrl(o));
+        if (o.bg === 'jacket') return await loadByUrl(state.current?.data?.jacketUrl || '');
       } catch (err) {
         toast('背景画像：' + err.message + '（グラデーションで表示します）', true);
       }
       return null;
+    }
+    async function getDiscImage(o) {
+      try { return await loadByUrl(discUrl(o)); }
+      catch (err) { toast('元のCDラベル：' + err.message, true); return null; }
     }
 
     /* ---------- 描画ヘルパー ---------- */
@@ -2015,7 +2034,7 @@
     }
 
     /* ---------- 盤面ラベル ---------- */
-    function drawDisc(cv, o, img) {
+    function drawDisc(cv, o, img, origImg) {
       const D = Math.round(mm(o.outer)); cv.width = D; cv.height = D;
       const ctx = cv.getContext('2d');
       const c = D / 2, R = D / 2, rh = mm(o.hole / 2), Rmm = o.outer / 2;
@@ -2024,7 +2043,21 @@
       ctx.beginPath(); ctx.arc(c, c, R, 0, Math.PI * 2);
       if (rh > 0) ctx.arc(c, c, rh, 0, Math.PI * 2, true);
       ctx.clip();
-      drawBg(ctx, D, D, o, img);
+      if (origImg) {
+        // 元のCDラベル写真（切り抜き済みの正方形）をそのまま全面に
+        ctx.drawImage(origImg, 0, 0, D, D);
+        if (o.discNoText) {
+          ctx.restore();
+          ctx.lineWidth = mm(0.12); ctx.strokeStyle = '#9aa0a6';
+          ctx.beginPath(); ctx.arc(c, c, R - mm(0.06), 0, Math.PI * 2); ctx.stroke();
+          if (rh > 0) { ctx.beginPath(); ctx.arc(c, c, rh, 0, Math.PI * 2); ctx.stroke(); }
+          return;
+        }
+        if (o.dim > 0) { ctx.fillStyle = `rgba(0,0,0,${o.dim})`; ctx.fillRect(0, 0, D, D); }
+        img = origImg;   // 文字に影を付けるため「画像あり」として扱う
+      } else {
+        drawBg(ctx, D, D, o, img);
+      }
 
       // 飾り
       ctx.lineWidth = mm(0.3);
@@ -2197,7 +2230,8 @@
         await Promise.all([document.fonts.load(`${f.bold} 40px "${f.fam}"`, sample), document.fonts.load(`${f.mid} 40px "${f.fam}"`, sample)]);
       } catch {}
       const img = (o.bg === 'jacket' || o.bg === 'file') ? await getBgImage(o) : null;
-      drawDisc($('#lbDisc'), o, img);
+      const origImg = o.discBg === 'original' ? await getDiscImage(o) : null;
+      drawDisc($('#lbDisc'), o, img, origImg);
       drawFront($('#lbFront'), o, img);
       drawBack($('#lbBack'), o, img);
       lastCanvas = { disc: $('#lbDisc'), front: $('#lbFront'), back: $('#lbBack') };
@@ -2216,18 +2250,249 @@
       schedule(0);
     });
     const pane = $('[data-main-pane="label"]');
-    pane.addEventListener('input', (e) => { if (e.target.closest('.label-form')) schedule(); });
+    pane.addEventListener('input', (e) => { if (e.target.closest('.label-form') && !e.target.closest('.crop-box')) schedule(); });
     pane.addEventListener('change', (e) => {
-      if (e.target.id === 'lbBg') F('FileBtn').hidden = F('Bg').value !== 'file';
+      if (e.target.closest('.crop-box') || e.target.type === 'file') return;
       if (e.target.id === 'lbBg' && F('Bg').value === 'jacket' && !state.current?.data?.jacketUrl) toast('このCDにはジャケット画像が登録されていません', true);
+      if (e.target.id === 'lbBg' && F('Bg').value === 'file' && !photoUrl(readForm())) toast('上の「🖼️ 元写真」から写真を取り込んでください', true);
+      if (e.target.id === 'lbDiscBg' && F('DiscBg').value === 'original' && !discUrl(readForm())) toast('上の「💿 元のCDラベルの写真」から取り込んでください', true);
       if (e.target.closest('.label-form')) schedule(0);
     });
-    F('File').addEventListener('change', (e) => {
+
+    /* ---------- 写真の取り込み・縮小 ---------- */
+    function readFileAsDataUrl(file) {
+      return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result)); fr.onerror = rej; fr.readAsDataURL(file); });
+    }
+    async function downscale(src, max, type = 'image/jpeg', q = 0.9) {
+      const im = await loadImage(src);
+      const r = Math.min(1, max / Math.max(im.width, im.height));
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(im.width * r); cv.height = Math.round(im.height * r);
+      cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height);
+      return cv.toDataURL(type, q);
+    }
+    function renderThumbs() {
+      const o = readForm();
+      const d = discUrl(o), ph = photoUrl(o);
+      const show = (u) => /^(data:|blob:)/.test(u) ? u : (u && driveId(u) ? `https://drive.google.com/thumbnail?id=${driveId(u)}&sz=w300` : '');
+      $('#lbOrigThumbs').innerHTML =
+        (d ? `<figure><img class="round" src="${esc(show(d))}" alt=""><figcaption>元のCDラベル${origDiscUrl ? '（未保存）' : ''}</figcaption></figure>` : '') +
+        (ph ? `<figure><img src="${esc(show(ph))}" alt=""><figcaption>元写真${fileImageUrl ? '（未保存）' : ''}</figcaption></figure>` : '');
+      $('#lbReadPhotoBtn').hidden = !ph;
+    }
+
+    // 元写真（ジャケット・歌詞カード等）
+    F('File').addEventListener('change', async (e) => {
       const file = e.target.files[0]; e.target.value = '';
       if (!file) return;
-      const fr = new FileReader();
-      fr.onload = () => { fileImageUrl = String(fr.result); schedule(0); };
-      fr.readAsDataURL(file);
+      loading(true, '写真を読み込んでいます…');
+      try {
+        fileImageUrl = await downscale(await readFileAsDataUrl(file), 2400, 'image/jpeg', 0.9);
+        F('Bg').value = 'file';
+        renderThumbs(); schedule(0);
+        toast('元写真をジャケットの背景にしました。「✨ 文字をAIで読み取る」で曲名も読み取れます');
+      } catch (err) { toast(err.message, true); }
+      finally { loading(false); }
+    });
+
+    /* ---------- 元のCDラベル写真の切り抜き ---------- */
+    const crop = { img: null, cx: 0, cy: 0, r: 0, aspect: 1, angle: 0, scale: 1 };
+    const cropCv = $('#lbCropCanvas');
+    function cropReset() {
+      const im = crop.img; if (!im) return;
+      crop.cx = im.width / 2; crop.cy = im.height / 2;
+      crop.r = Math.min(im.width, im.height) * 0.45; crop.aspect = 1; crop.angle = 0;
+      syncCropSliders();
+    }
+    function syncCropSliders() {
+      const base = Math.min(crop.img.width, crop.img.height) / 2;
+      F('CropSize').value = Math.round(crop.r / base * 100);
+      F('CropAspect').value = Math.round(crop.aspect * 100);
+      F('CropRot').value = Math.round(crop.angle * 180 / Math.PI);
+      drawCrop();
+    }
+    function cropFilter() {
+      return `brightness(${F('CropBright').value}%) contrast(${F('CropContrast').value}%) saturate(${F('CropSat').value}%)`;
+    }
+    function drawCrop() {
+      const im = crop.img; if (!im) return;
+      const maxW = 900;
+      crop.scale = Math.min(1, maxW / im.width);
+      cropCv.width = Math.round(im.width * crop.scale); cropCv.height = Math.round(im.height * crop.scale);
+      const ctx = cropCv.getContext('2d'), k = crop.scale;
+      ctx.filter = cropFilter();
+      ctx.drawImage(im, 0, 0, cropCv.width, cropCv.height);
+      ctx.filter = 'none';
+      // 円の外側を暗く
+      ctx.save();
+      ctx.beginPath(); ctx.rect(0, 0, cropCv.width, cropCv.height);
+      ctx.ellipse(crop.cx * k, crop.cy * k, crop.r * k, crop.r * crop.aspect * k, crop.angle, 0, Math.PI * 2, true);
+      ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fill('evenodd');
+      ctx.restore();
+      ctx.lineWidth = 2; ctx.strokeStyle = '#ffcf33';
+      ctx.beginPath(); ctx.ellipse(crop.cx * k, crop.cy * k, crop.r * k, crop.r * crop.aspect * k, crop.angle, 0, Math.PI * 2); ctx.stroke();
+      // 中心と穴の目安
+      ctx.setLineDash([5, 4]);
+      const hr = crop.r * (Number(F('Hole').value) || 41) / (Number(F('Outer').value) || 116);
+      ctx.beginPath(); ctx.ellipse(crop.cx * k, crop.cy * k, hr * k, hr * crop.aspect * k, crop.angle, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(crop.cx * k - 8, crop.cy * k); ctx.lineTo(crop.cx * k + 8, crop.cy * k);
+      ctx.moveTo(crop.cx * k, crop.cy * k - 8); ctx.lineTo(crop.cx * k, crop.cy * k + 8); ctx.stroke();
+      // 上方向の目印
+      ctx.save(); ctx.translate(crop.cx * k, crop.cy * k); ctx.rotate(crop.angle);
+      ctx.fillStyle = '#ffcf33'; ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('▲上', 0, -crop.r * crop.aspect * k + 18); ctx.restore();
+    }
+    function cropToDataUrl(size = 1400) {
+      const cv = document.createElement('canvas'); cv.width = size; cv.height = size;
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, size, size);
+      ctx.save();
+      ctx.beginPath(); ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2); ctx.clip();
+      ctx.translate(size / 2, size / 2);
+      ctx.scale(size / (2 * crop.r), size / (2 * crop.r * crop.aspect));
+      ctx.rotate(-crop.angle);
+      ctx.translate(-crop.cx, -crop.cy);
+      ctx.filter = cropFilter();
+      ctx.drawImage(crop.img, 0, 0);
+      ctx.restore();
+      return cv.toDataURL('image/jpeg', 0.92);
+    }
+
+    F('OrigDiscFile').addEventListener('change', async (e) => {
+      const file = e.target.files[0]; e.target.value = '';
+      if (!file) return;
+      loading(true, '写真を読み込んでいます…');
+      try {
+        origDiscRaw = await downscale(await readFileAsDataUrl(file), 2400, 'image/jpeg', 0.92);
+        crop.img = await loadImage(origDiscRaw);
+        ['CropBright', 'CropContrast', 'CropSat'].forEach(id => { F(id).value = 100; });
+        cropReset();
+        F('CropBox').hidden = false;
+        F('CropBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        toast('黄色い円をCDの縁に合わせてください（「✨ AIで円を見つける」も使えます）');
+      } catch (err) { toast(err.message, true); }
+      finally { loading(false); }
+    });
+
+    // ドラッグで移動・ホイールで拡大縮小
+    let drag = null;
+    cropCv.addEventListener('pointerdown', (e) => { if (!crop.img) return; cropCv.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, cx: crop.cx, cy: crop.cy }; });
+    cropCv.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const k = crop.scale * (cropCv.getBoundingClientRect().width / cropCv.width);
+      crop.cx = drag.cx + (e.clientX - drag.x) / k; crop.cy = drag.cy + (e.clientY - drag.y) / k;
+      drawCrop();
+    });
+    cropCv.addEventListener('pointerup', () => { drag = null; });
+    cropCv.addEventListener('pointercancel', () => { drag = null; });
+    cropCv.addEventListener('wheel', (e) => {
+      if (!crop.img) return; e.preventDefault();
+      crop.r *= e.deltaY < 0 ? 1.02 : 0.98; syncCropSliders();
+    }, { passive: false });
+    F('CropSize').addEventListener('input', () => { crop.r = Math.min(crop.img.width, crop.img.height) / 2 * Number(F('CropSize').value) / 100; drawCrop(); });
+    F('CropAspect').addEventListener('input', () => { crop.aspect = Number(F('CropAspect').value) / 100; drawCrop(); });
+    F('CropRot').addEventListener('input', () => { crop.angle = Number(F('CropRot').value) * Math.PI / 180; drawCrop(); });
+    ['CropBright', 'CropContrast', 'CropSat'].forEach(id => F(id).addEventListener('input', drawCrop));
+    F('CropResetBtn').addEventListener('click', cropReset);
+    F('CropOkBtn').addEventListener('click', () => {
+      if (!crop.img) return;
+      origDiscUrl = cropToDataUrl(1400);
+      F('DiscBg').value = 'original';
+      F('DiscNoText').checked = true;
+      renderThumbs(); schedule(0);
+      toast('元のCDラベルを盤面にしました。文字を重ねたい場合は「盤面に文字を重ねない」のチェックを外してください');
+    });
+
+    /* ---------- AIで読み取り（画像＋テキスト） ---------- */
+    async function aiVision(dataUrl, prompt) {
+      const small = await downscale(dataUrl, 1600, 'image/jpeg', 0.85);
+      const b64 = small.split(',')[1];
+      const { model } = resolveModel('analysis');
+      const body = {
+        systemInstruction: { parts: [{ text: SYSTEM_BASE + '\n出力はJSONのみ。読み取れない項目は空文字や空配列にし、推測で曲名を作らないこと。' }] },
+        contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: b64 } }, { text: prompt }] }],
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.2, thinkingConfig: { thinkingLevel: $('#thinkingSelect').value || 'medium' } }
+      };
+      const res = await geminiRaw(model, body, CFG.FALLBACK_MODEL);
+      const text = (res.data?.candidates?.[0]?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('');
+      return JSON.parse(text.replace(/^```json|```$/g, '').trim());
+    }
+    const TEXT_SPEC = '"title":"CD・アルバムのタイトル","artist":"アーティスト・演奏者","tracks":[{"title":"曲名","time":"m:ss（書いてあれば）"}],"other":"その他の主な文字（年・レーベル名など）"';
+    let lastRead = null;
+    function showRead(j) {
+      lastRead = j;
+      const tr = (j.tracks || []).filter(t => t && t.title);
+      $('#lbReadResult').innerHTML =
+        `<p class="kv">タイトル：<b>${esc(j.title || '（読み取れず）')}</b></p>` +
+        `<p class="kv">アーティスト：<b>${esc(j.artist || '（読み取れず）')}</b></p>` +
+        (tr.length ? `<ol>${tr.map(t => `<li>${esc(t.title)}${t.time ? `　<small>${esc(t.time)}</small>` : ''}</li>`).join('')}</ol>` : '<p class="kv">曲名：（読み取れませんでした）</p>') +
+        (j.other ? `<p class="kv">その他：${esc(j.other)}</p>` : '');
+      $('#lbReadApplyTracks').disabled = !tr.length || !state.current?.isOwner;
+      F('ReadBox').hidden = false;
+    }
+
+    F('CropAiBtn').addEventListener('click', async () => {
+      if (!crop.img) return;
+      loading(true, 'AIが写真を見ています…');
+      try {
+        const j = await aiVision(origDiscRaw,
+          'CDの盤面（レーベル面）の写真です。次をJSONで返してください。\n' +
+          '{"disc":{"cx":円盤の中心X(画像の幅に対する0〜1),"cy":中心Y(高さに対する0〜1),"rx":横の半径(幅に対する0〜1),"ry":縦の半径(高さに対する0〜1),"angle":文字が正しく読める向きにするための回転角度(度・時計回り)},' + TEXT_SPEC + '}');
+        const d = j.disc || {};
+        const W = crop.img.width, H = crop.img.height;
+        if (d.cx > 0 && d.cx < 1 && d.cy > 0 && d.cy < 1 && d.rx > 0.05) {
+          crop.cx = d.cx * W; crop.cy = d.cy * H;
+          crop.r = d.rx * W;
+          const ry = (d.ry > 0.05 ? d.ry : d.rx * W / H) * H;
+          crop.aspect = Math.max(0.6, Math.min(1.4, ry / crop.r));
+          crop.angle = (Number(d.angle) || 0) * Math.PI / 180;
+          syncCropSliders();
+        } else toast('円の位置は読み取れませんでした。手動で合わせてください', true);
+        showRead(j);
+        toast('円の位置と文字を読み取りました。ずれていたら調整してください');
+      } catch (err) { toast(err.message, true); }
+      finally { loading(false); }
+    });
+
+    $('#lbReadPhotoBtn').addEventListener('click', async () => {
+      const src = photoUrl(readForm());
+      if (!src) return;
+      loading(true, 'AIが写真の文字を読み取っています…');
+      try {
+        const img = await loadByUrl(src);
+        const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+        cv.getContext('2d').drawImage(img, 0, 0);
+        const j = await aiVision(cv.toDataURL('image/jpeg', 0.9),
+          'CDのジャケット・裏ジャケット・歌詞カードなどの写真です。写っている文字を読み取り、次のJSONで返してください。曲目は曲順どおりに。\n{' + TEXT_SPEC + '}');
+        showRead(j);
+      } catch (err) { toast(err.message, true); }
+      finally { loading(false); }
+    });
+
+    $('#lbReadApplyLabel').addEventListener('click', () => {
+      if (!lastRead) return;
+      writeForm({ title: lastRead.title || undefined, sub: lastRead.artist || undefined });
+      schedule(0); toast('ラベルの文字に反映しました');
+    });
+    $('#lbReadApplyTracks').addEventListener('click', async () => {
+      const tr = (lastRead?.tracks || []).filter(t => t && t.title);
+      if (!tr.length || !state.current?.isOwner) return;
+      const cur = state.current.data.tracks || [];
+      if (!confirm(`読み取った${tr.length}曲の曲名で、曲目リストを上書きします。よろしいですか？\n（時間は、今の曲目に入っている時間を優先します）`)) return;
+      const artist = state.current.data.artist || lastRead.artist || '';
+      const n = Math.max(cur.length, tr.length);
+      const next = [];
+      for (let i = 0; i < n; i++) {
+        const a = cur[i] || {}, b = tr[i] || {};
+        next.push({ title: b.title || a.title || '', artist: a.artist || artist, time: a.time || b.time || '' });
+      }
+      state.current.data.tracks = next;
+      if (!state.current.data.artist && lastRead.artist) state.current.data.artist = lastRead.artist;
+      renderEditor();
+      const ok = await saveCurrent(true);
+      schedule(0);
+      toast(ok ? '曲目リストに反映して保存しました' : '曲目リストに反映しました（保存に失敗しました）', !ok);
     });
     $('#lbFromProject').addEventListener('click', () => {
       const d = defaultsFromProject();
@@ -2263,10 +2528,30 @@
       finally { loading(false); }
     });
 
+    /* ---------- 取り込んだ写真をDriveへ（次回も使えるように） ---------- */
+    async function uploadOriginals() {
+      const lb = (state.current.data.label = Object.assign(state.current.data.label || {}, readForm()));
+      const up = async (dataUrl, name) => {
+        const r = await api('uploadFile', { projectId: state.current.id, kind: 'jacket', name, mimeType: 'image/jpeg', base64: dataUrl.split(',')[1] });
+        return r.file.url;
+      };
+      const stamp = Date.now().toString(36);
+      if (origDiscUrl) {
+        const url = await up(origDiscUrl, `元のCDラベル_${stamp}.jpg`);
+        imgCache[url] = imgCache[origDiscUrl] || await loadImage(origDiscUrl);
+        lb.origDiscDrive = url; origDiscUrl = '';
+      }
+      if (fileImageUrl) {
+        const url = await up(fileImageUrl, `元写真_${stamp}.jpg`);
+        imgCache[url] = imgCache[fileImageUrl] || await loadImage(fileImageUrl);
+        lb.origPhotoDrive = url; fileImageUrl = '';
+      }
+    }
+
     /* ---------- 設定をCDに保存 ---------- */
     async function saveSettings(silent) {
       if (!state.current?.isOwner) return false;
-      state.current.data.label = readForm();
+      state.current.data.label = Object.assign(state.current.data.label || {}, readForm());
       if (!state.current.id) return saveCurrent(true);
       return saveCurrent(true).then(ok => { if (ok && !silent) toast('ラベルの設定をCDに保存しました'); return ok; });
     }
@@ -2312,8 +2597,9 @@
           const r = await api('uploadFile', { projectId: state.current.id, kind: 'other', name: `ラベル_${name}_${baseName()}_${stamp}.png`, mimeType: 'image/png', base64 });
           state.current.data.labelFiles.push({ name: r.file.name, url: r.file.url, fileId: r.file.fileId });
         }
+        await uploadOriginals();
         await saveSettings(true);
-        renderSaved();
+        renderSaved(); renderThumbs();
         toast('ラベル画像3枚と設定をDriveに保存しました');
       } catch (err) { toast(err.message, true); }
       finally { loading(false); }
