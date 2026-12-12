@@ -1366,9 +1366,10 @@
     const natural = (a, b) => a.localeCompare(b, 'ja', { numeric: true, sensitivity: 'base' });
 
     function guessTitle(fileName) {
-      let t = fileName.replace(/\.[^.]+$/, '');
-      if (/^(\d+\s*)?audio\s*track(\s*\d+)?$/i.test(t) || /^track\s*\d+$/i.test(t) || /^トラック\s*\d+$/.test(t)) return '';
-      t = t.replace(/^\s*(disc\s*\d+[-_ ]*)?\d{1,3}\s*[-_.)\]]?\s*/i, '');
+      let t = fileName.replace(/\.[^.]+$/, '').replace(/\u3000/g, ' ').trim();
+      if (/^\d+\s*audio\s*track$/i.test(t)) return '';                       // Mac: "1 Audio Track"
+      t = t.replace(/^\s*(disc\s*\d+[-_ ]*)?\d{1,3}\s*[-_.)\]]?\s*/i, '');  // 先頭の曲番号を除去
+      if (/^(audio\s*)?track\s*\d*$/i.test(t) || /^トラック\s*\d*$/.test(t)) return ''; // WMP: "トラック 1"
       return t.trim();
     }
 
@@ -1590,7 +1591,7 @@
           <td><input type="text" data-cd-title="${i}" value="${esc(it.title)}" placeholder="トラック${i + 1}"></td>
           <td class="fname" title="${esc(it.name)}">${esc(it.name)}</td>
           <td>${it.duration == null ? '…' : fmtSec(it.duration)}</td>
-          <td class="${it.statusCls || ''}">${esc(it.status || '')}</td>
+          <td class="${it.statusCls || ''}" title="${esc(it.statusTitle || '')}">${esc(it.status || '')}${it.statusTitle ? ' ⓘ' : ''}</td>
           <td style="white-space:nowrap">
             <button type="button" class="mini" data-cd-act="up" data-i="${i}">▲</button>
             <button type="button" class="mini" data-cd-act="down" data-i="${i}">▼</button>
@@ -1732,7 +1733,7 @@
             state.current.data.audioFiles.push({ name: r.file.name, url: r.file.url, fileId: r.file.fileId, source: 'cd' });
             it.status = '保存済'; it.statusCls = 'st-ok'; ok++;
           } catch (err) {
-            it.status = 'エラー'; it.statusCls = 'st-err';
+            it.status = 'エラー'; it.statusCls = 'st-err'; it.statusTitle = err.message;
             toast(`「${it.title || it.name}」：${err.message}`, true);
           }
           render();
@@ -1767,6 +1768,25 @@
           toast('保存先のフォルダを選んでください（新しい空のフォルダがおすすめ）');
           dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'cd-burn', startIn: 'music' });
         } catch (err) { if (err.name === 'AbortError') return; dir = null; }
+        if (dir) {
+          // 書き込み許可と、実際に書けるか（CDドライブ等でないか）を先に確認
+          let perm = 'denied';
+          try { perm = await dir.requestPermission({ mode: 'readwrite' }); } catch {}
+          if (perm !== 'granted') {
+            alert('保存先フォルダへの書き込みが許可されませんでした。\n\nもう一度「書き込み用データ（WAV）を作る」を押し、「ミュージック」などに新しいフォルダを作って選び、確認画面で「許可する」を押してください。');
+            return;
+          }
+          try {
+            const th = await dir.getFileHandle('.cdd_write_test', { create: true });
+            const tw = await th.createWritable(); await tw.write('ok'); await tw.close();
+            await dir.removeEntry('.cdd_write_test');
+          } catch (err) {
+            alert('このフォルダには保存できません（CDドライブや読み取り専用の場所の可能性があります）。\n\n「ミュージック」などに新しいフォルダを作って選び直してください。\n\n詳細：' + err.message);
+            return;
+          }
+        }
+        items.forEach(x => { if (x.include) { x.status = ''; x.statusCls = ''; x.statusTitle = ''; } });
+        render();
       } else if (!confirm(`このブラウザではフォルダにまとめて保存できないため、${sel.length}個のファイルを順番にダウンロードします。よろしいですか？\n（Chrome / Edge ならフォルダに保存できます）`)) return;
 
       busy = true;
@@ -1791,8 +1811,13 @@
             }
             it.status = 'WAV作成'; it.statusCls = 'st-ok';
           } catch (err) {
-            it.status = 'エラー'; it.statusCls = 'st-err';
+            it.status = 'エラー'; it.statusCls = 'st-err'; it.statusTitle = err.message;
             toast(`「${it.title || it.name}」：${err.message}`, true);
+            render();
+            if (/NotAllowed|NoModificationAllowed|Security|InvalidState/.test(err.name || '')) {
+              alert('保存先への書き込みができなくなったため中止しました。\n保存先を選び直してください。\n\n詳細：' + err.message);
+              break;
+            }
           }
           render();
         }
