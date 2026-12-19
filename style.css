@@ -382,3 +382,11 @@ input[type=range] { width: 100%; margin-top: 10px; accent-color: var(--primary);
   .steps li { grid-template-columns: 64px 1fr; }
   .steps .pic { width: 64px; height: 64px; font-size: 1.8rem; }
 }
+
+/* ===== v1.6.0: ログイン画面バージョン表示／パスワード変更 ===== */
+.auth-version { margin: 18px 0 0; padding-top: 12px; border-top: 1px dashed var(--line); text-align: center; color: var(--sub); font-size: .85rem; letter-spacing: .03em; }
+#changePwForm #changePwCancel { width: 100%; margin-top: 8px; }
+@media (max-width: 640px) {
+  #changePwBtn { font-size: 0; padding-inline: 8px; }
+  #changePwBtn::before { content: '🔑'; font-size: 1rem; }
+}

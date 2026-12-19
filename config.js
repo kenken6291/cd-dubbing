@@ -6,7 +6,7 @@
  */
 window.APP_CONFIG = {
   APP_NAME: 'CDダビング工房',
-  APP_VERSION: 'v1.5.0',
+  APP_VERSION: 'v1.6.0',
 
   // ▼ GASのWebアプリURL（https://script.google.com/macros/s/xxxx/exec）
   //   空文字のままだと「モック動作モード」（ブラウザ内のみで動作）になります。

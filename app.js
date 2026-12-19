@@ -88,7 +88,7 @@
     if (!res.ok) {
       const msg = res.error || 'エラーが発生しました';
       if (msg.startsWith('AUTH:')) { forceLogout(msg.replace('AUTH: ', '')); }
-      if (msg.startsWith('MUST_CHANGE:')) { showView('changePwView'); }
+      if (msg.startsWith('MUST_CHANGE:')) { setPwChangeMode(false); showView('changePwView'); }
       throw new Error(msg.replace(/^(AUTH|MUST_CHANGE):\s*/, ''));
     }
     return res;
@@ -696,15 +696,49 @@
     e.preventDefault();
     const f = e.target;
     if (f.newPassword.value !== f.newPassword2.value) return toast('新しいパスワードが一致しません', true);
-    if (f.newPassword.value === f.oldPassword.value) return toast('仮パスワードとは別のパスワードにしてください', true);
+    const np = f.newPassword.value;
+    if (np.length < 8 || !/[A-Za-z]/.test(np) || !/[0-9]/.test(np)) return toast('パスワードは英字と数字を含む8文字以上にしてください', true);
+    if (np === f.oldPassword.value) return toast(pwChangeVoluntary ? '現在と別のパスワードにしてください' : '仮パスワードとは別のパスワードにしてください', true);
     loading(true, '変更しています…');
     try {
-      await api('changePassword', { oldPassword: f.oldPassword.value, newPassword: f.newPassword.value });
+      await api('changePassword', { oldPassword: f.oldPassword.value, newPassword: np });
       f.reset();
-      toast('パスワードを変更しました。ようこそ！');
-      afterLogin(false);
+      if (pwChangeVoluntary) {
+        setPwChangeMode(false);
+        showView('mainView');
+        toast('パスワードを変更しました。次回から新しいパスワードでログインしてください');
+      } else {
+        toast('パスワードを変更しました。ようこそ！');
+        afterLogin(false);
+      }
     } catch (err) { toast(err.message, true); }
     finally { loading(false); }
+  });
+
+  /* ---- 任意のパスワード変更（ログイン中いつでも） ---- */
+  let pwChangeVoluntary = false;
+  function setPwChangeMode(voluntary) {
+    pwChangeVoluntary = voluntary;
+    $('#changePwTitle').textContent = voluntary ? '🔑 パスワードの変更' : '🔐 新しいパスワードを設定してください';
+    $('#changePwHint').textContent = voluntary
+      ? '現在のパスワードと、新しいパスワード（英字と数字を含む8文字以上）を入力してください。'
+      : '仮パスワードのままではご利用いただけません。英字と数字を含む8文字以上で設定してください。';
+    $('#changePwOldLabel').textContent = voluntary ? '現在のパスワード' : '現在の（仮）パスワード';
+    $('#changePwSubmit').textContent = voluntary ? 'パスワードを変更する' : 'パスワードを変更してはじめる';
+    $('#changePwCancel').hidden = !voluntary;
+  }
+  $('#changePwBtn').addEventListener('click', () => {
+    if (!state.token) return;
+    $('#changePwForm').reset();
+    setPwChangeMode(true);
+    showView('changePwView');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setTimeout(() => $('#changePwForm').oldPassword.focus(), 50);
+  });
+  $('#changePwCancel').addEventListener('click', () => {
+    $('#changePwForm').reset();
+    setPwChangeMode(false);
+    showView('mainView');
   });
 
   $('#logoutBtn').addEventListener('click', async () => {
@@ -714,6 +748,7 @@
 
   function forceLogout(msg) {
     state.token = ''; state.user = null; state.current = null;
+    setPwChangeMode(false);
     localStorage.removeItem(LS.token);
     $('#userBox').hidden = true;
     showView('authView'); setAuthTab('login');
@@ -723,7 +758,7 @@
   async function afterLogin(mustChange) {
     $('#userBox').hidden = false;
     $('#userName').textContent = (state.user?.name || '') + ' さん';
-    if (mustChange) { showView('changePwView'); return; }
+    if (mustChange) { setPwChangeMode(false); showView('changePwView'); return; }
     showView('mainView');
     await refreshProjects();
     if (state.pendingOpenId) {
@@ -2864,6 +2899,7 @@
     $('#appTitle').textContent = CFG.APP_NAME || 'CDダビング工房';
     $('#appVersion').textContent = ver;
     $('#footerVersion').textContent = `${CFG.APP_NAME || 'CDダビング工房'} ${ver}${isMock() ? '（モック）' : ''}`;
+    $('#authVersion').textContent = `${CFG.APP_NAME || 'CDダビング工房'}　バージョン ${ver}${isMock() ? '（モック）' : ''}`;
     $('#modeBadge').hidden = !isMock();
     setKeyStatus(getLocalKeys().some(Boolean) ? '🔑 キー設定済み（待機中）' : (isMock() ? '🔑 キー未設定' : '🔑 GAS側キーを使用'), '');
     initSelectors();

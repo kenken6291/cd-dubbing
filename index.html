@@ -16,7 +16,7 @@
       <span class="disc" aria-hidden="true"></span>
       <div>
         <h1 id="appTitle">CDダビング工房</h1>
-        <small class="version" id="appVersion">v1.5.0</small>
+        <small class="version" id="appVersion">v1.6.0</small>
       </div>
       <span id="modeBadge" class="badge badge-mock" hidden>モック動作中</span>
     </div>
@@ -34,6 +34,7 @@
       <button class="icon-btn" id="settingsBtn" title="設定">⚙️<span>設定</span></button>
       <div id="userBox" class="user-box" hidden>
         <span id="userName"></span>
+        <button class="btn btn-ghost btn-sm" id="changePwBtn" title="パスワードを変更">🔑 パスワード変更</button>
         <button class="btn btn-ghost btn-sm" id="logoutBtn">ログアウト</button>
       </div>
     </div>
@@ -96,14 +97,16 @@
         <button class="btn btn-ghost btn-sm" id="copyTempPw">コピー</button>
         <p class="hint">このパスワードでログインすると、新しいパスワードの設定画面に進みます。</p>
       </div>
+
+      <p class="auth-version" id="authVersion">CDダビング工房 v1.6.0</p>
     </section>
 
     <!-- ========== 初回パスワード変更 ========== -->
     <section id="changePwView" class="view card narrow" hidden>
-      <h2>🔐 新しいパスワードを設定してください</h2>
-      <p class="hint">仮パスワードのままではご利用いただけません。英字と数字を含む8文字以上で設定してください。</p>
+      <h2 id="changePwTitle">🔐 新しいパスワードを設定してください</h2>
+      <p class="hint" id="changePwHint">仮パスワードのままではご利用いただけません。英字と数字を含む8文字以上で設定してください。</p>
       <form id="changePwForm">
-        <label>現在の（仮）パスワード
+        <label><span id="changePwOldLabel">現在の（仮）パスワード</span>
           <div class="pw-wrap"><input type="password" name="oldPassword" required autocomplete="current-password"><button type="button" class="pw-eye">👁️</button></div>
         </label>
         <label>新しいパスワード
@@ -112,7 +115,8 @@
         <label>新しいパスワード（確認）
           <div class="pw-wrap"><input type="password" name="newPassword2" required minlength="8" autocomplete="new-password"><button type="button" class="pw-eye">👁️</button></div>
         </label>
-        <button class="btn btn-primary btn-lg" type="submit">パスワードを変更してはじめる</button>
+        <button class="btn btn-primary btn-lg" type="submit" id="changePwSubmit">パスワードを変更してはじめる</button>
+        <button class="btn btn-ghost" type="button" id="changePwCancel" hidden>キャンセルして戻る</button>
       </form>
     </section>
 
@@ -611,7 +615,7 @@
   </main>
 
   <footer class="app-footer">
-    <span id="footerVersion">CDダビング工房 v1.5.0</span>
+    <span id="footerVersion">CDダビング工房 v1.6.0</span>
     <span>私的利用の範囲でご利用ください。著作権・原盤権を守りましょう。</span>
   </footer>
 
